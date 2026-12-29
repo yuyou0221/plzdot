@@ -84,7 +84,7 @@ export async function POST(request: Request) {
       if (!project) return false;
 
       const targetDate = resolveTargetDate(project.plannedLaunchDate, adjustment);
-      return Boolean(targetDate && targetDate.getTime() > project.plannedLaunchDate.getTime() && !adjustment.reason);
+      return Boolean(targetDate && formatDate(targetDate) > formatDate(project.plannedLaunchDate) && !adjustment.reason);
     });
 
     if (delayedWithoutReason) {

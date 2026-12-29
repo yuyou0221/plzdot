@@ -40,11 +40,8 @@ export async function ensureDefaultAdminUser() {
 }
 
 async function ensureDefaultPermissionRoles() {
-  for (const roleName of ["admin", "manager", "viewer"]) {
-    await prisma.permissionRole.upsert({
-      where: { roleName },
-      create: { roleName, status: "启用" },
-      update: { status: "启用" },
-    });
-  }
+  await prisma.permissionRole.createMany({
+    data: ["admin", "manager", "viewer"].map((roleName) => ({ roleName, status: "启用" })),
+    skipDuplicates: true,
+  });
 }

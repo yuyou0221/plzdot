@@ -46,6 +46,9 @@ type ActualTaskFactsPreview = {
   actualRowsTotal: number;
   actualRowsMatched: number;
   actualRowsSkipped: number;
+  unmatchedProjectRows: number;
+  unmatchedTaskRows: number;
+  missingDateRows: number;
   actualProjectNameFallbackCount: number;
   actualUnmatchedProjectSamples: ActualTaskFactSample[];
   actualUnmatchedTaskSamples: ActualTaskFactSample[];
@@ -263,6 +266,8 @@ export function ScheduleProjectImportPanel({ currentUser }: { currentUser: AuthU
     }
 
     setIsLoading(true);
+    setPreview(null);
+    setPreviewToken(null);
     setTone("info");
     setMessage("正在生成预览，本次不会写入数据库。");
     setApplyResult(null);
@@ -302,6 +307,7 @@ export function ScheduleProjectImportPanel({ currentUser }: { currentUser: AuthU
   }
 
   async function applyImport() {
+    if (applyResult || isApplying || isAnalyzing) return;
     if (!file) {
       setTone("warning");
       setMessage("请先选择一份 Excel 文件。");
@@ -366,14 +372,16 @@ export function ScheduleProjectImportPanel({ currentUser }: { currentUser: AuthU
       setMessage(result.message);
       router.refresh();
     } catch {
+      setPreviewToken(null);
       setTone("error");
-      setMessage("项目主数据导入失败，请稍后再试。");
+      setMessage("未能确认导入结果，请先刷新并核对数据，避免重复导入。");
     } finally {
       setIsApplying(false);
     }
   }
 
   async function runScheduleAnalysis() {
+    if (isAnalyzing || analyzeResult?.ok) return;
     if (!applyResult?.requiresRecalculation) {
       setTone("warning");
       setMessage("当前没有需要重算的导入结果。");
@@ -383,20 +391,18 @@ export function ScheduleProjectImportPanel({ currentUser }: { currentUser: AuthU
     setIsAnalyzing(true);
     setTone("info");
     setMessage("正在重新测算排期。");
-    setAnalyzeResult(null);
-
     try {
       const response = await fetch("/api/schedule/analyze", {
         method: "POST",
         headers: { "Content-Type": "application/json" },
         body: JSON.stringify({
           source: `project-main-import:${applyResult.importId}`,
-          today: shanghaiToday(),
         }),
       });
       const result = (await response.json()) as AnalyzeResponse;
 
       if (!response.ok || !result.ok) {
+        setAnalyzeResult({ ...result, ok: false });
         setTone("error");
         setMessage(result.message || "排期重算失败。");
         return;
@@ -430,7 +436,7 @@ export function ScheduleProjectImportPanel({ currentUser }: { currentUser: AuthU
           <button
             type="button"
             onClick={generatePreview}
-            disabled={!canImport || (importMode === "full-refresh" && !canFullRefresh) || isLoading || isApplying || isAnalyzing}
+            disabled={!file || !canImport || (importMode === "full-refresh" && !canFullRefresh) || isLoading || isApplying || isAnalyzing}
             className="inline-flex h-9 items-center justify-center gap-2 rounded-lg bg-slate-950 px-3 text-xs font-semibold text-white hover:bg-slate-800 disabled:cursor-not-allowed disabled:bg-slate-300"
           >
             <Upload size={14} />
@@ -439,11 +445,11 @@ export function ScheduleProjectImportPanel({ currentUser }: { currentUser: AuthU
           <button
             type="button"
             onClick={applyImport}
-            disabled={!canImport || (importMode === "full-refresh" && !canFullRefresh) || isApplying || isLoading || isAnalyzing}
+            disabled={!previewToken || !canImport || (importMode === "full-refresh" && !canFullRefresh) || isApplying || isLoading || isAnalyzing || !!applyResult}
             className="inline-flex h-9 items-center justify-center gap-2 rounded-lg border border-emerald-200 bg-emerald-600 px-3 text-xs font-semibold text-white hover:bg-emerald-700 disabled:cursor-not-allowed disabled:border-slate-200 disabled:bg-slate-100 disabled:text-slate-400"
           >
             <Database size={14} />
-            {isApplying ? "导入中" : importMode === "full-refresh" ? "确认全量更新" : "确认导入"}
+            {isApplying ? "导入中" : applyResult ? "已导入" : importMode === "full-refresh" ? "确认全量更新" : "确认导入"}
           </button>
         </div>
       </div>
@@ -494,12 +500,12 @@ export function ScheduleProjectImportPanel({ currentUser }: { currentUser: AuthU
             id="schedule-project-main-excel"
             type="file"
             accept=".xlsx"
-            disabled={!canImport}
+            disabled={!canImport || isLoading || isApplying || isAnalyzing}
             onChange={(event) => resetImportState(event.target.files?.[0] ?? null)}
             className="mt-2 block w-full rounded-lg border border-slate-200 bg-white px-3 py-2 text-sm text-slate-700 file:mr-3 file:rounded-md file:border-0 file:bg-slate-100 file:px-3 file:py-1.5 file:text-sm file:font-semibold file:text-slate-700 hover:file:bg-slate-200 disabled:cursor-not-allowed disabled:bg-slate-50"
           />
           <div className="mt-2 flex flex-wrap items-center gap-2 text-xs text-slate-500">
-            <span>{file ? file.name : "未选择文件"}</span>
+            <span className="break-all">{file ? file.name : "未选择文件"}</span>
             {preview ? <span>已解析工作表：{preview.sheets.join("、")}</span> : null}
           </div>
         </div>
@@ -525,7 +531,7 @@ export function ScheduleProjectImportPanel({ currentUser }: { currentUser: AuthU
       ) : null}
 
       {preview ? (
-        <div className="mt-4 grid gap-3">
+        <div className="mt-4 grid grid-cols-1 gap-3 [overflow-wrap:anywhere]">
           <div className="grid gap-3 md:grid-cols-3 xl:grid-cols-6">
             <SummaryTile label="总行数" value={preview.summary.totalRows} />
             <SummaryTile label="已匹配" value={preview.summary.matchedRows} tone="green" />
@@ -580,7 +586,8 @@ export function ScheduleProjectImportPanel({ currentUser }: { currentUser: AuthU
           ) : null}
 
           {applyResult ? (
-            <div className="flex flex-wrap items-center justify-between gap-3 rounded-lg bg-emerald-50 px-3 py-2 text-sm text-emerald-800">
+            <div role="status" className={clsx("flex flex-wrap items-center justify-between gap-3 rounded-lg px-3 py-2 text-sm",
+              applyResult.requiresRecalculation && !analyzeResult?.ok ? "bg-amber-50 text-amber-900" : "bg-emerald-50 text-emerald-800")}>
               <span>
                 已写入数据库：新增 {applyResult.createdProjects ?? 0} 个项目，更新 {applyResult.updatedProjects ?? 0} 个项目，写入{" "}
                 {applyResult.importedTaskFacts ?? 0} 条任务事实。
@@ -589,20 +596,20 @@ export function ScheduleProjectImportPanel({ currentUser }: { currentUser: AuthU
                   ? ` 计划上线调整 ${applyResult.plannedLaunchAdjustmentSummary.total} 项，${applyResult.plannedLaunchAdjustmentSummary.text}`
                   : ""}
                 {applyResult.requiresRecalculation
-                  ? analyzeResult
+                  ? analyzeResult?.ok
                     ? ` 已完成排期重算：${analyzeResult.projectCount ?? "-"} 个项目，${analyzeResult.futureTaskCount ?? "-"} 条未来任务。`
-                    : " 下一步需要重新测算排期。"
+                    : isAnalyzing ? " 正在重算排期。" : " 排期尚未更新，请单独重算，无需再次导入。"
                   : ""}
               </span>
-              {applyResult.requiresRecalculation ? (
+              {applyResult.requiresRecalculation && !analyzeResult?.ok ? (
                 <button
                   type="button"
                   onClick={runScheduleAnalysis}
-                  disabled={isAnalyzing || !!analyzeResult}
+                  disabled={isAnalyzing}
                   className="inline-flex h-9 items-center justify-center gap-2 rounded-lg bg-emerald-700 px-3 text-xs font-semibold text-white hover:bg-emerald-800 disabled:cursor-not-allowed disabled:bg-emerald-200"
                 >
                   <RefreshCw size={14} className={clsx(isAnalyzing && "animate-spin")} />
-                  {isAnalyzing ? "重算中" : analyzeResult ? "已重算" : "一键重算排期"}
+                  {isAnalyzing ? "重算中" : analyzeResult ? "重试排期重算" : "重算排期"}
                 </button>
               ) : null}
             </div>
@@ -657,7 +664,7 @@ export function ScheduleProjectImportPanel({ currentUser }: { currentUser: AuthU
             </div>
           </div>
 
-          <div className="rounded-lg border border-slate-200">
+          <div className="min-w-0 rounded-lg border border-slate-200">
             <div className="flex flex-wrap items-center justify-between gap-3 border-b border-slate-200 px-3 py-3">
               <div>
                 <div className="text-sm font-semibold text-slate-800">项目行预览</div>
@@ -816,8 +823,9 @@ function ActualTaskFactsPreviewPanel({ summary }: { summary: ActualTaskFactsPrev
       </div>
       <div className="mt-2 flex flex-wrap gap-2 text-xs">
         <span className="rounded-full bg-white px-2 py-1">项目名称精确匹配 {summary.actualProjectNameFallbackCount} 行</span>
-        <span className="rounded-full bg-white px-2 py-1">未匹配项目 {summary.actualUnmatchedProjectSamples.length} 行示例</span>
-        <span className="rounded-full bg-white px-2 py-1">未匹配任务 {summary.actualUnmatchedTaskSamples.length} 行示例</span>
+        <span className="rounded-full bg-white px-2 py-1">项目未匹配 {summary.unmatchedProjectRows} 行</span>
+        <span className="rounded-full bg-white px-2 py-1">任务未匹配 {summary.unmatchedTaskRows} 行</span>
+        <span className="rounded-full bg-white px-2 py-1">无可写日期 {summary.missingDateRows} 行</span>
       </div>
       {samples.length > 0 ? (
         <div className="mt-2 grid gap-1.5">
@@ -856,7 +864,7 @@ function ActualTaskFactsApplyPanel({
       </div>
       {summary.actualRowsSkipped > 0 ? (
         <div className="mt-2 text-xs text-emerald-800">
-          已跳过 {summary.actualRowsSkipped} 行。请优先查看预览里的未匹配项目、未匹配任务和无可写日期提示。
+          已跳过 {summary.actualRowsSkipped} 行：项目未匹配 {summary.unmatchedProjectRows} 行，任务未匹配 {summary.unmatchedTaskRows} 行，无可写日期 {summary.missingDateRows} 行。
         </div>
       ) : null}
     </div>
@@ -886,18 +894,6 @@ function IssueList({ issues }: { issues: PreviewIssue[] }) {
       )}
     </div>
   );
-}
-
-function shanghaiToday() {
-  const parts = new Intl.DateTimeFormat("en-CA", {
-    timeZone: "Asia/Shanghai",
-    year: "numeric",
-    month: "2-digit",
-    day: "2-digit",
-  }).formatToParts(new Date());
-  const get = (type: string) => parts.find((part) => part.type === type)?.value;
-
-  return `${get("year")}-${get("month")}-${get("day")}`;
 }
 
 function firstBlockingFilter(preview: ProjectImportPreview): RowFilter | null {

@@ -38,7 +38,7 @@ type TestImportResponse = {
   };
 };
 
-export function ScheduleTestImportWorkbench({ currentUser }: { currentUser: AuthUser }) {
+export function ScheduleTestImportWorkbench({ currentUser, allowReplacement }: { currentUser: AuthUser; allowReplacement: boolean }) {
   const router = useRouter();
   const [file, setFile] = useState<File | null>(null);
   const [confirmation, setConfirmation] = useState("");
@@ -49,7 +49,7 @@ export function ScheduleTestImportWorkbench({ currentUser }: { currentUser: Auth
   const [tone, setTone] = useState<"info" | "warning" | "error">("info");
 
   const isAdmin = currentUser.authRole === "admin";
-  const canApply = isAdmin && Boolean(preview) && confirmation === confirmationText && !isBusy;
+  const canApply = allowReplacement && isAdmin && Boolean(preview) && confirmation === confirmationText && !isBusy;
 
   async function submit(action: "preview" | "apply") {
     if (!file) {
@@ -122,7 +122,7 @@ export function ScheduleTestImportWorkbench({ currentUser }: { currentUser: Auth
                 Admin 测试功能
               </div>
               <h1 className="mt-3 text-2xl font-semibold tracking-tight">项目排期测试数据导入</h1>
-              <div className="mt-2 text-sm text-slate-500">旧 JS 输出 JSON · 全量替换测试数据</div>
+              <div className="mt-2 text-sm text-slate-500">旧排期 JSON · {allowReplacement ? "本地测试库全量替换" : "当前环境仅可预览"}</div>
             </div>
           </header>
 
@@ -181,15 +181,15 @@ export function ScheduleTestImportWorkbench({ currentUser }: { currentUser: Auth
               {preview ? (
                 <>
                   <section className="mt-5 grid gap-4 xl:grid-cols-3">
-                    <SummaryTile label="将导入项目" value={preview.incoming.projects} />
-                    <SummaryTile label="将导入任务" value={preview.incoming.projectTasks} />
+                    <SummaryTile label="文件内项目" value={preview.incoming.projects} />
+                    <SummaryTile label="文件内任务" value={preview.incoming.projectTasks} />
                     <SummaryTile label="未来任务" value={preview.incoming.futureTasks} />
                   </section>
 
                   <section className="mt-5 rounded-lg border border-amber-200 bg-white p-4">
                     <div className="flex items-center gap-2 text-sm font-semibold text-amber-800">
                       <AlertTriangle size={16} />
-                      将清空并重建的测试数据
+                      {allowReplacement ? "将清空并重建当前测试库的全部排期数据" : "当前数据库记录数，仅作对照"}
                     </div>
                     <div className="mt-4 grid gap-3 md:grid-cols-4">
                       <ScopeTile label="项目" value={preview.clearScope.projects} />
@@ -203,7 +203,7 @@ export function ScheduleTestImportWorkbench({ currentUser }: { currentUser: Auth
                     </div>
                   </section>
 
-                  <section className="mt-5 rounded-lg border border-slate-200 bg-white p-4">
+                  {allowReplacement && <section className="mt-5 rounded-lg border border-slate-200 bg-white p-4">
                     <div className="grid gap-4 lg:grid-cols-[minmax(0,1fr)_220px]">
                       <div>
                         <label className="text-sm font-semibold text-slate-700" htmlFor="confirmation">
@@ -227,7 +227,7 @@ export function ScheduleTestImportWorkbench({ currentUser }: { currentUser: Auth
                         全量替换测试数据
                       </button>
                     </div>
-                  </section>
+                  </section>}
                 </>
               ) : null}
             </>

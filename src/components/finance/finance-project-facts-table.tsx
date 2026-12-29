@@ -1,5 +1,8 @@
+"use client";
+
 import Link from "next/link";
-import { AlertTriangle, Pencil } from "lucide-react";
+import { useState } from "react";
+import { Pencil } from "lucide-react";
 import type { FinanceProjectEstimate } from "@/lib/finance/finance-estimation-repository";
 
 type FinanceProjectFactsTableProps = {
@@ -13,33 +16,52 @@ const decimalFormatter = new Intl.NumberFormat("zh-CN", {
 });
 
 export function FinanceProjectFactsTable({ projects }: FinanceProjectFactsTableProps) {
-  const negativeInventoryProjects = projects.filter((project) => project.hasNegativeInventory);
+  const [search, setSearch] = useState("");
+  const [filter, setFilter] = useState("all");
+  const [subsidiary, setSubsidiary] = useState("");
+  const subsidiaries = [...new Set(projects.map((project) => project.subsidiary?.trim() || "").filter(Boolean))];
+  const query = search.trim().toLowerCase();
+  const visible = projects.filter((project) => {
+    if (subsidiary && project.subsidiary?.trim() !== subsidiary) return false;
+    if (query && ![project.projectName, project.projectCode, project.ipName].some((field) => field?.toLowerCase().includes(query))) return false;
+    if (filter === "negative") return project.hasNegativeInventory;
+    if (filter === "missing") {
+      const { totalOrderQuantity, actualSales, actualDevelopmentCost } = project.actualFact;
+      return [totalOrderQuantity, actualSales, actualDevelopmentCost].includes(null);
+    }
+    if (filter === "subsidiary") return !project.subsidiary?.trim();
+    return true;
+  });
 
   return (
-    <section className="mt-5 rounded-lg border border-slate-200 bg-white p-5 shadow-sm">
+    <section id="finance-projects" className="mt-5 min-w-0 scroll-mt-4 rounded-lg border border-slate-200 bg-white p-5 shadow-sm">
       <div className="flex flex-wrap items-start justify-between gap-3">
         <div>
           <h3 className="text-lg font-black text-slate-950">项目财务明细</h3>
-          <p className="mt-1 text-sm text-slate-500">这里先看项目级测算结果。点击“编辑”进入单项目页面，录入实际开发成本、订单、销量、样品和展示盒数据。</p>
+          <p className="mt-1 text-sm text-slate-500" role="status">显示 {visible.length} / {projects.length} 个项目，年度汇总不随筛选变化。</p>
         </div>
-        <span className="rounded-full bg-slate-100 px-3 py-1 text-xs font-semibold text-slate-600">{projects.length} 个项目</span>
+        <div className="flex flex-wrap gap-2 text-sm">
+          <input type="search" aria-label="搜索财务项目" placeholder="搜索项目名称、编号或 IP" value={search} onChange={(event) => setSearch(event.target.value)} className="h-9 w-56 max-w-full rounded-md border border-slate-300 px-3" />
+          <select aria-label="财务子公司" value={subsidiary} onChange={(event) => setSubsidiary(event.target.value)} className="h-9 max-w-full rounded-md border border-slate-300 px-2">
+            <option value="">全部子公司</option>
+            {subsidiaries.map((name) => <option key={name} value={name}>{name}</option>)}
+          </select>
+          <select aria-label="财务数据状态" value={filter} onChange={(event) => setFilter(event.target.value)} className="h-9 rounded-md border border-slate-300 px-2">
+            <option value="all">全部项目</option>
+            <option value="negative">负库存</option>
+            <option value="missing">缺订单、销量或开发成本</option>
+            <option value="subsidiary">缺子公司</option>
+          </select>
+        </div>
       </div>
 
-      {negativeInventoryProjects.length > 0 ? (
-        <div className="mt-4 flex items-start gap-2 rounded-lg border border-amber-200 bg-amber-50 px-3 py-2 text-sm text-amber-900">
-          <AlertTriangle className="mt-0.5 shrink-0" size={16} />
-          <div>
-            <div className="font-bold">有 {negativeInventoryProjects.length} 个项目总库存为负。</div>
-            <div className="mt-1 text-xs leading-5">这通常表示总订单、实际销量或渠道样品量中至少一项录错；进入对应项目编辑页即可修正。</div>
-          </div>
-        </div>
-      ) : null}
-
-      <div className="mt-4 overflow-x-auto">
+      {visible.length === 0 ? (
+        <div className="py-8 text-center text-sm text-slate-600">暂无匹配项目。<button type="button" className="font-semibold text-rose-700" onClick={() => { setFilter("all"); setSubsidiary(""); setSearch(""); }}>清除筛选</button></div>
+      ) : <div className="mt-4 overflow-x-auto">
         <table className="min-w-[1640px] text-left text-sm">
           <thead>
             <tr className="border-b border-slate-200 text-xs font-semibold text-slate-500">
-              <th className="px-3 py-3">项目</th>
+              <th className="sticky left-0 z-10 w-48 bg-white px-3 py-3">项目</th>
               <th className="px-3 py-3">营收年度</th>
               <th className="px-3 py-3">子公司</th>
               <th className="px-3 py-3">规格 / 零售价</th>
@@ -56,10 +78,10 @@ export function FinanceProjectFactsTable({ projects }: FinanceProjectFactsTableP
             </tr>
           </thead>
           <tbody>
-            {projects.map((project) => (
+            {visible.map((project) => (
               <tr key={project.projectId} className="border-b border-slate-100 align-top last:border-0">
-                <td className="px-3 py-3">
-                  <div className="font-semibold text-slate-950">{project.projectName}</div>
+                <td className="sticky left-0 z-10 bg-white px-3 py-3">
+                  <Link href={`/finance/projects/${project.projectId}`} className="font-semibold text-rose-700 hover:underline">{project.projectName}</Link>
                   <div className="mt-1 text-xs text-slate-500">{project.projectCode || "未编号"}</div>
                   <div className="mt-1 text-xs text-slate-500">
                     {project.licensorName || "待补版权方"} / {project.ipName || "待补 IP"}
@@ -93,6 +115,7 @@ export function FinanceProjectFactsTable({ projects }: FinanceProjectFactsTableP
                 </td>
                 <td className={project.actualResult !== null && project.actualResult < 0 ? "px-3 py-3 text-right font-black text-red-600" : "px-3 py-3 text-right font-black text-slate-950"}>
                   {formatWan(project.actualResultWan)}
+                  {project.hasNegativeInventory && <div className="mt-1 text-xs text-red-700">负库存待核对</div>}
                 </td>
                 <td className="px-3 py-3">
                   <StatusCell project={project} />
@@ -110,7 +133,7 @@ export function FinanceProjectFactsTable({ projects }: FinanceProjectFactsTableP
             ))}
           </tbody>
         </table>
-      </div>
+      </div>}
     </section>
   );
 }

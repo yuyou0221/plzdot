@@ -148,6 +148,9 @@ function buildActualTaskFactText(summary: {
   actualRowsTotal: number;
   actualRowsMatched: number;
   actualRowsSkipped: number;
+  unmatchedProjectRows: number;
+  unmatchedTaskRows: number;
+  missingDateRows: number;
   actualFactsCreated: number;
   actualFactsSkippedExisting: number;
   actualProjectNameFallbackCount: number;
@@ -156,8 +159,11 @@ function buildActualTaskFactText(summary: {
 }) {
   const base = `实际进度表 ${summary.actualRowsTotal} 行，匹配 ${summary.actualRowsMatched} 行，写入 ${summary.actualFactsCreated} 条任务事实`;
   const skipped = summary.actualFactsSkippedExisting > 0 ? `，跳过已存在 ${summary.actualFactsSkippedExisting} 条` : "";
+  const skippedRows = summary.actualRowsSkipped
+    ? `。跳过 ${summary.actualRowsSkipped} 行（项目未匹配 ${summary.unmatchedProjectRows}，任务未匹配 ${summary.unmatchedTaskRows}，无可写日期 ${summary.missingDateRows}）`
+    : "";
   const fallback =
-    summary.actualProjectNameFallbackCount > 0 ? `，其中 ${summary.actualProjectNameFallbackCount} 行使用项目名称精确匹配` : "";
+    summary.actualProjectNameFallbackCount > 0 ? `。按项目名称匹配 ${summary.actualProjectNameFallbackCount} 行（含匹配后跳过的行）` : "";
   const unmatchedProject = summary.actualUnmatchedProjectSamples[0];
   const unmatchedTask = summary.actualUnmatchedTaskSamples[0];
   const reason =
@@ -171,5 +177,5 @@ function buildActualTaskFactText(summary: {
         }`
       : "。";
 
-  return `${base}${skipped}${fallback}${reason}`;
+  return `${base}${skipped}${skippedRows}${fallback}${reason}`;
 }

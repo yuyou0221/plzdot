@@ -33,6 +33,8 @@ type ExistingProject = {
   updatedAt: Date;
 };
 
+type ProgressProject = Pick<ExistingProject, "id" | "projectCode" | "projectName">;
+
 type PreviewIssue = {
   severity: "error" | "warning" | "info";
   message: string;
@@ -96,6 +98,9 @@ export type ActualTaskFactsPreview = {
   actualRowsTotal: number;
   actualRowsMatched: number;
   actualRowsSkipped: number;
+  unmatchedProjectRows: number;
+  unmatchedTaskRows: number;
+  missingDateRows: number;
   actualProjectNameFallbackCount: number;
   actualUnmatchedProjectSamples: ActualTaskFactSample[];
   actualUnmatchedTaskSamples: ActualTaskFactSample[];
@@ -223,7 +228,15 @@ export async function previewProjectMainImport(
   );
   const issueCounts = countIssues(rows);
   const fullRefresh = mode === "full-refresh" ? buildFullRefreshPreview(existingProjects, rows) : undefined;
-  const actualTaskFactsPreview = await previewActualTaskFacts(workbook.actuals, workbook.taskRules, existingProjects);
+  // Apply writes project rows before resolving progress. Include newly created and
+  // renamed projects in the preview without assigning permanent IDs.
+  const progressProjects = new Map<string, ProgressProject>(existingProjects.map((project) => [project.id, project]));
+  for (const row of rows) {
+    if (row.matchStatus !== "new" && row.matchStatus !== "matched") continue;
+    const id = row.matchedProjectId ?? "";
+    progressProjects.set(id || `new-row:${row.rowNumber}`, { id, projectCode: row.projectCode, projectName: row.projectName });
+  }
+  const actualTaskFactsPreview = await previewActualTaskFacts(workbook.actuals, workbook.taskRules, [...progressProjects.values()]);
 
   return {
     importType: mode === "full-refresh" ? "project-main-full-refresh" : "project-main",
@@ -545,12 +558,15 @@ function buildFullRefreshPreview(existingProjects: ExistingProject[], rows: Proj
 async function previewActualTaskFacts(
   actuals: Array<Record<string, unknown>>,
   taskRules: Array<Record<string, unknown>>,
-  existingProjects: ExistingProject[],
+  existingProjects: ProgressProject[],
 ): Promise<ActualTaskFactsPreview> {
   const result: ActualTaskFactsPreview = {
     actualRowsTotal: actuals.length,
     actualRowsMatched: 0,
     actualRowsSkipped: 0,
+    unmatchedProjectRows: 0,
+    unmatchedTaskRows: 0,
+    missingDateRows: 0,
     actualProjectNameFallbackCount: 0,
     actualUnmatchedProjectSamples: [],
     actualUnmatchedTaskSamples: [],
@@ -561,7 +577,7 @@ async function previewActualTaskFacts(
     return result;
   }
 
-  const projectById = new Map(existingProjects.map((project) => [normalizeKey(project.id), project]));
+  const projectById = new Map(existingProjects.filter((project) => project.id).map((project) => [normalizeKey(project.id), project]));
   const projectByCode = uniqueMap(existingProjects, (project) => normalizeKey(project.projectCode));
   const projectByName = uniqueMap(existingProjects, (project) => normalizeKey(project.projectName));
   const taskNoByName = await buildPreviewTaskNoByName(taskRules);
@@ -594,6 +610,7 @@ async function previewActualTaskFacts(
 
     if (!projectMatch.project) {
       result.actualRowsSkipped += 1;
+      result.unmatchedProjectRows += 1;
       pushActualSample(result.actualUnmatchedProjectSamples, {
         rowNumber,
         projectName,
@@ -611,6 +628,7 @@ async function previewActualTaskFacts(
 
     if (!taskNo || taskNo < 1 || taskNo > 31) {
       result.actualRowsSkipped += 1;
+      result.unmatchedTaskRows += 1;
       pushActualSample(result.actualUnmatchedTaskSamples, {
         rowNumber,
         projectName,
@@ -625,6 +643,7 @@ async function previewActualTaskFacts(
 
     if (!actualStartDate && !actualFinishDate && !expectedFinishDate) {
       result.actualRowsSkipped += 1;
+      result.missingDateRows += 1;
       pushActualSample(result.actualSkippedRowSamples, {
         rowNumber,
         projectName,
@@ -652,9 +671,9 @@ function resolveActualProjectPreview({
   explicitProjectCode,
   projectName,
 }: {
-  projectById: Map<string, ExistingProject>;
-  projectByCode: Map<string, ExistingProject>;
-  projectByName: Map<string, ExistingProject>;
+  projectById: Map<string, ProgressProject>;
+  projectByCode: Map<string, ProgressProject>;
+  projectByName: Map<string, ProgressProject>;
   recordKeyProjectCode: string;
   projectId: string;
   explicitProjectCode: string;
