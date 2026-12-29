@@ -3,6 +3,7 @@
 import type { DragEvent as ReactDragEvent, ReactNode } from "react";
 import { useEffect, useMemo, useRef, useState } from "react";
 import { useRouter } from "next/navigation";
+import Link from "next/link";
 import {
   AlertTriangle,
   ArrowUpRight,
@@ -381,6 +382,9 @@ export function ScheduleWorkbench({ currentUser, data, initialImportOpen = false
               </div>
             </div>
             {canEdit && <div className="flex flex-wrap gap-2">
+              <Link href="/projects" className="inline-flex h-9 items-center gap-1.5 rounded-md bg-slate-900 px-3 text-sm font-medium text-white hover:bg-slate-700">
+                <Table2 size={16} /> 项目维护
+              </Link>
               <ActionButton icon={<Database size={16} />} label={analyzing ? "测算中" : "重新测算"} onClick={handleAnalyze} disabled={analyzing || isSavingCalendarDrafts} />
               <ActionButton icon={<Upload size={16} />} label={showImport ? "收起导入" : "导入 Excel"} onClick={() => setShowImport(!showImport)} />
               <ActionButton
@@ -1872,11 +1876,10 @@ function PlanningTableView({
                         onClick={() => saveProject(project, draft)}
                       />
                       <TableActionButton
-                        icon={<Trash2 size={14} />}
-                        label="删除"
-                        tone="danger"
-                        disabled={isSaving}
-                        onClick={() => deleteProject(project)}
+                        icon={<ArrowUpRight size={14} />}
+                        label="维护"
+                        disabled={isSaving || isDirty}
+                        onClick={() => window.location.assign("/projects?id=" + encodeURIComponent(project.projectId))}
                       />
                     </div>
                   </td>}
@@ -2042,34 +2045,6 @@ function PlanningTableView({
       await onSaved(result.message ?? `${project.name} 已保存。`);
     } catch {
       onNotify("项目规划保存接口暂时不可用。", "warning");
-    } finally {
-      setSavingRowId(null);
-    }
-  }
-
-  async function deleteProject(project: CalendarProject) {
-    if (!window.confirm(`确定删除「${project.name}」吗？删除后会同时清理它的排期结果和提醒。`)) {
-      return;
-    }
-
-    setSavingRowId(project.projectId);
-    try {
-      const response = await fetch(`/api/projects/${project.projectId}`, { method: "DELETE" });
-      const result = await readProjectMutationResponse(response);
-
-      if (!response.ok || !result.ok) {
-        onNotify(result.message ?? "项目没有删除成功。", "warning");
-        return;
-      }
-
-      setDrafts((value) => {
-        const next = { ...value };
-        delete next[project.projectId];
-        return next;
-      });
-      await onSaved(result.message ?? `${project.name} 已删除。`);
-    } catch {
-      onNotify("删除项目接口暂时不可用。", "warning");
     } finally {
       setSavingRowId(null);
     }

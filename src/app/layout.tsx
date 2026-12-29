@@ -1,8 +1,10 @@
 import type { Metadata } from "next";
 import "./globals.css";
 
+const localTest = process.env.APP_ENV === "local-test";
+
 export const metadata: Metadata = {
-  title: "项目经营管理中台 P0",
+  title: localTest ? "本机测试服 · 项目管理" : "项目经营管理中台 P0",
   description: "项目排期与建模排期 P0 工程版",
 };
 
@@ -13,7 +15,14 @@ export default function RootLayout({
 }>) {
   return (
     <html lang="zh-CN" className="h-full antialiased">
-      <body className="min-h-full flex flex-col">{children}</body>
+      <body className="min-h-full flex flex-col">
+        {localTest && (
+          <div role="note" className="bg-amber-100 px-3 py-1.5 text-center text-xs font-medium text-amber-950">
+            本机测试服 · 仅用模拟数据 · 不同步正式服
+          </div>
+        )}
+        {children}
+      </body>
     </html>
   );
 }
