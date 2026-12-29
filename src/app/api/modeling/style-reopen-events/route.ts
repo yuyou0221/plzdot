@@ -18,8 +18,16 @@ export async function POST(request: Request) {
   }
 
   try {
+    if (!payload || typeof payload !== "object" || Array.isArray(payload)) {
+      return NextResponse.json({ ok: false, message: "请核对款式信息。" }, { status: 400 });
+    }
     const result = await reopenApprovedModelingStyle(payload, auth.user);
     const { writebackDraft, ...publicResult } = result;
+    if (payload.action === "repair") {
+      return NextResponse.json({
+        ok: true, ...publicResult, message: "已登记返修，历史版本已保留。总排期未自动修改，请项目负责人核对影响。",
+      });
+    }
     const scheduleSync = await consumeModelingWritebackDraftAndRecalculate(writebackDraft, {
       createdBy: auth.user.id,
     });

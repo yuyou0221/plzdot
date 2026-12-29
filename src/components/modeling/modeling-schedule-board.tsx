@@ -25,8 +25,7 @@ import {
   X,
 } from "lucide-react";
 import clsx from "clsx";
-import { AccountPanel } from "@/components/auth/account-panel";
-import { AppSideNav } from "@/components/layout/app-side-nav";
+import { PlatformRail } from "@/components/layout/platform-rail";
 import type { AuthUser } from "@/lib/auth/permissions";
 import { canDisplayModelingFieldValue, isModelingTestFieldValue } from "@/lib/modeling-test-fields";
 import type {
@@ -189,7 +188,7 @@ const milestoneRiskLabel: Record<ModelingMilestoneRiskLevel, string> = {
   delay: "必然延期",
 };
 
-export function ModelingScheduleBoard({ currentUser, data }: { currentUser: AuthUser; data: ModelingScheduleData }) {
+export function ModelingScheduleBoard({ currentUser, data, initialStyle }: { currentUser: AuthUser; data: ModelingScheduleData; initialStyle?: string }) {
   const router = useRouter();
   const [view, setView] = useState<ModelingView>("milestones");
   const [styleBoardMode, setStyleBoardMode] = useState<StyleBoardMode>("active");
@@ -207,7 +206,7 @@ export function ModelingScheduleBoard({ currentUser, data }: { currentUser: Auth
   const [operationMessage, setOperationMessage] = useState<{ tone: "success" | "warning" | "danger"; text: string } | null>(null);
   const [savingTaskId, setSavingTaskId] = useState<string | null>(null);
   const [draggingTaskId, setDraggingTaskId] = useState<string | null>(null);
-  const [detailTaskId, setDetailTaskId] = useState("");
+  const [detailTaskId, setDetailTaskId] = useState(initialStyle ?? "");
   const [confirmationProjectId, setConfirmationProjectId] = useState("");
   const [clockNow, setClockNow] = useState<number | null>(null);
   const canViewTestFields = currentUser.authRole === "admin";
@@ -618,26 +617,17 @@ export function ModelingScheduleBoard({ currentUser, data }: { currentUser: Auth
           onConfirm={(task, action, note) => submitStyleListConfirmation(task, action, note)}
         />
       ) : null}
-      <div className="grid min-h-screen grid-cols-[240px_minmax(0,1fr)] max-xl:grid-cols-1">
-        <aside className="border-r border-slate-200 bg-white px-4 py-5 max-xl:border-b max-xl:border-r-0">
-          <div className="border-b border-slate-200 pb-5">
-            <div className="text-lg font-semibold">项目经营管理中台</div>
-            <div className="mt-2 text-sm leading-6 text-slate-500">
-              P0 工程版 · 当前数据源：{data.sourceLabel}
-            </div>
-          </div>
-          <AppSideNav currentPath="/modeling" currentUser={currentUser} />
-          <AccountPanel currentUser={currentUser} />
-        </aside>
+      <div className="platform modeling">
+        <PlatformRail path="/modeling" user={currentUser} />
 
         <main className="min-w-0 px-6 py-5 max-md:px-4">
-          <header className="flex flex-wrap items-start justify-between gap-4">
+          <header className="page-head">
             <div className="min-w-0">
+              <h1>建模排期</h1>
               <div className="flex flex-wrap items-center gap-2 text-sm font-medium text-slate-500">
                 <Pill icon={<Workflow size={14} />} label={data.sourceLabel} />
                 <Pill icon={<Clock3 size={14} />} label={`刷新：${formatDateTime(data.generatedAt)}`} />
               </div>
-              <h1 className="mt-3 text-2xl font-semibold tracking-tight">建模排期</h1>
               <div className="mt-2 text-sm text-slate-500">
                 {view === "milestones"
                   ? `${data.milestoneOverview.currentMonthLabel} / 之前未完成 / ${data.milestoneOverview.nextMonthLabel} 建模里程碑`
@@ -649,11 +639,11 @@ export function ModelingScheduleBoard({ currentUser, data }: { currentUser: Auth
               </div>
             </div>
 
-            <div className="flex flex-wrap justify-end gap-2">
+            <div className="flex min-w-0 flex-wrap gap-2">
               <button
                 type="button"
                 onClick={() => router.push("/imports?importType=modeling")}
-                className="inline-flex h-10 items-center gap-2 rounded-lg border border-rose-200 bg-white px-3 text-sm font-semibold text-rose-700 shadow-sm transition hover:bg-rose-50"
+                className="action-quiet"
               >
                 <FileSpreadsheet size={16} />
                 导入建模款式
@@ -663,7 +653,7 @@ export function ModelingScheduleBoard({ currentUser, data }: { currentUser: Auth
                   onClick={() => switchView("milestones")}
                   className={clsx(
                     "rounded-md px-3 text-sm font-semibold",
-                    view === "milestones" ? "bg-white text-rose-700 shadow-sm" : "text-slate-500",
+                    view === "milestones" ? "bg-white text-teal-800 shadow-sm" : "text-slate-500",
                   )}
                 >
                   里程碑
@@ -672,7 +662,7 @@ export function ModelingScheduleBoard({ currentUser, data }: { currentUser: Auth
                   onClick={() => switchView("style-board")}
                   className={clsx(
                     "rounded-md px-3 text-sm font-semibold",
-                    view === "style-board" ? "bg-white text-rose-700 shadow-sm" : "text-slate-500",
+                    view === "style-board" ? "bg-white text-teal-800 shadow-sm" : "text-slate-500",
                   )}
                 >
                   款式看板
@@ -681,7 +671,7 @@ export function ModelingScheduleBoard({ currentUser, data }: { currentUser: Auth
                   onClick={() => switchView("profile")}
                   className={clsx(
                     "rounded-md px-3 text-sm font-semibold",
-                    view === "profile" ? "bg-white text-rose-700 shadow-sm" : "text-slate-500",
+                    view === "profile" ? "bg-white text-teal-800 shadow-sm" : "text-slate-500",
                   )}
                 >
                   个人信息
@@ -707,6 +697,7 @@ export function ModelingScheduleBoard({ currentUser, data }: { currentUser: Auth
             </div>
           </header>
 
+          <DeliveryRegister tasks={allTasks} open={openTaskDetail} />
           {activeTodos.length > 0 ? (
             <ModelingTodoBanner
               todos={activeTodos}
@@ -1959,6 +1950,75 @@ function RealTaskDetailOverlay({
   );
 }
 
+function DeliveryRegister({ tasks, open }: { tasks: ModelingTaskCard[]; open: (task: ModelingTaskCard) => void }) {
+  const [filter, setFilter] = useState("all");
+  const [term, setTerm] = useState("");
+  const rows = tasks.filter((t) => !t.isVirtual && t.status !== "取消");
+  if (!rows.length) return null;
+  const pending = (t: ModelingTaskCard) => t.scheduleAdvanced && t.status !== "已通过";
+  const match = rows.filter((t) => (filter === "all" || (filter === "pending" ? pending(t) : t.status === filter))
+    && [t.projectName, t.styleName, t.styleCode, t.modelerName].some((s) => s?.toLowerCase().includes(term.trim().toLowerCase())));
+  return <details className="sheet deliveries mt-4 p-4">
+    <summary className="cursor-pointer font-semibold">交付与返修 · {rows.length} 款
+      <span className="state-tag ml-3" data-state={rows.some(pending) ? "waiting" : "active"}>待核对 {rows.filter(pending).length} 款</span>
+      <span className="delivery-hint text-sm font-normal text-teal-800" />
+    </summary>
+    <div className="control-bar my-3">
+      <input className="h-11 w-full rounded-lg border border-slate-300 px-3 text-sm sm:w-72" aria-label="查找交付款式" placeholder="项目、款式或建模师"
+        value={term} onChange={(e) => setTerm(e.target.value)} />
+      <select aria-label="交付状态" className="rounded-lg border px-3 text-sm" value={filter} onChange={(e) => setFilter(e.target.value)}>
+        <option value="all">全部交付状态</option><option value="pending">排期已推进，单款待核对</option>
+        {["已通过", "修改中", "待验收", "等反馈"].map((s) => <option key={s}>{s}</option>)}
+      </select>
+    </div>
+    <div className="grid max-h-80 gap-2 overflow-auto">
+      {!match.length && <p className="text-sm text-slate-500">没有符合条件的款式。</p>}
+      {match.map((t) => <button type="button" key={t.id} onClick={() => open(t)}
+        className="flex flex-wrap items-center justify-between gap-2 rounded-lg border border-slate-200 px-3 py-2 text-left text-sm hover:bg-slate-50">
+        <div><p className="font-semibold">{t.projectName} · {t.styleName}</p>
+          <p className="text-xs text-slate-500">{t.styleCode} · {t.modelerName || t.outsourceVendorName || "待分配"} · 第 {t.reviewRound} 轮</p></div>
+        <span className={pending(t) ? "text-amber-800" : "text-slate-700"}>{t.status} · {pending(t) ? "待核对" : "查看记录"} →</span>
+      </button>)}
+    </div>
+  </details>;
+}
+
+function RepairPanel({ task, allowed }: { task: ModelingTaskCard; allowed: boolean }) {
+  const [reason, setReason] = useState("");
+  const [busy, setBusy] = useState(false);
+  const [error, setError] = useState("");
+  async function save() {
+    if (busy || !reason.trim()) return;
+    setBusy(true);
+    try {
+      const res = await fetch("/api/modeling/style-reopen-events", {
+        method: "POST", headers: { "Content-Type": "application/json" },
+        body: JSON.stringify({ action: "repair", modelingTaskId: task.id, projectId: task.projectId,
+          projectTaskId: task.projectTaskId, version: task.recordVersion, reopenReason: reason.trim() }),
+      });
+      const result = await res.json();
+      if (!res.ok || !result.ok) throw new Error(result.message || "登记失败，请刷新核对。");
+      const here = new URL(window.location.href);
+      here.searchParams.set("style", task.id);
+      window.location.replace(here.href);
+    } catch (e) { setError(e instanceof Error ? e.message : "请刷新后核对结果。"); setBusy(false); }
+  }
+  return <>
+    {task.scheduleAdvanced && task.status !== "已通过" && <p className="mt-3 rounded-lg bg-amber-50 p-3 text-sm text-amber-900">
+      排期已推进，单款仍为“{task.status}”。请核实实际交付和审核记录。</p>}
+    {task.status === "修改中" && <p className="mt-3 break-all text-sm text-amber-800">第 {task.reviewRound} 轮修改 · {task.latestFeedback}。请核对项目节点，修改后可重新提交验收。</p>}
+    {task.status === "已通过" && allowed && task.recordVersion && <details className="mt-3 rounded-lg border border-amber-200 bg-amber-50 p-3 text-sm">
+      <summary className="cursor-pointer font-semibold text-amber-900">登记返修</summary>
+      <p className="my-2 leading-6">将“{task.styleName}”转为修改中，保留上版交付和验收日期。当前版需重新验收。请负责人核对{task.isFirstModelingStyle ? "首款建模 #7" : "其余款式建模 #10"}及后续节点，本操作不自动改写总排期。</p>
+      <textarea className="min-h-20 w-full rounded-md border bg-white p-2" placeholder="返修问题、影响和交付要求" aria-label="返修原因"
+        value={reason} onChange={(e) => setReason(e.target.value)} maxLength={1000} />
+      <button type="button" disabled={busy || !reason.trim()} onClick={() => void save()}
+        className="mt-2 rounded-lg bg-rose-700 px-4 py-2 font-semibold text-white disabled:opacity-50">{busy ? "正在登记…" : "确认登记返修"}</button>
+      {error && <p role="alert" className="mt-1 text-rose-800">{error}</p>}
+    </details>}
+  </>;
+}
+
 function TaskDetailPanel({
   task,
   vendors,
@@ -2098,6 +2158,7 @@ function TaskDetailPanel({
         <DetailItem label="计划完成" value={task.plannedFinishDate ?? "待定"} />
       </div>
 
+      <RepairPanel task={task} allowed={canEditManagementFields} />
       {task.notes ? (
         <div className="mt-4 rounded-lg border border-slate-200 bg-slate-50 px-3 py-2 text-sm leading-6 text-slate-700">
           备注：{task.notes}
@@ -2414,6 +2475,9 @@ function FeedbackHistoryPanel({ task }: { task: ModelingTaskCard }) {
                 {[feedback.feedbackByName, feedback.status].filter(Boolean).join(" · ")}
               </div>
               <div className="mt-2 whitespace-pre-wrap break-words leading-6 text-slate-700">{feedback.content}</div>
+              {feedback.previousAcceptance && <p className="mt-1 text-xs text-amber-800">{feedback.previousAcceptance}</p>}
+              {feedback.deliverables?.filter((url) => /^https?:\/\//i.test(url) || url.startsWith("/uploads/")).map((url, i) =>
+                <a key={i} href={url} target="_blank" rel="noreferrer" className="mr-2 text-sm text-sky-800 underline">第 {feedback.roundNo} 轮成果 {i + 1}</a>)}
               {feedback.attachmentUrl ? (
                 <a
                   href={feedback.attachmentUrl}

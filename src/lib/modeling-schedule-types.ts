@@ -38,6 +38,8 @@ export type ModelingFeedbackSummary = {
   content: string;
   status: string;
   attachmentUrl?: string;
+  deliverables?: string[];
+  previousAcceptance?: string;
 };
 
 export type ModelingWorkLogSummary = {
@@ -62,6 +64,8 @@ export type ModelingTaskCard = {
   projectTaskId: string;
   projectName: string;
   projectStage: string;
+  scheduleAdvanced?: boolean;
+  recordVersion?: string;
   sourceStyleId?: string;
   styleCode: string;
   styleSequence?: string;

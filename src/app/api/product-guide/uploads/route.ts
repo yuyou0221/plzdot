@@ -1,4 +1,5 @@
-import { mkdir, writeFile } from "node:fs/promises";
+import { isTaskFileKey, taskFilePrefix } from "@/lib/product-guide-files";
+import { mkdir, writeFile, readFile } from "node:fs/promises";
 import path from "node:path";
 import { randomUUID } from "node:crypto";
 import { NextResponse } from "next/server";
@@ -17,6 +18,27 @@ const allowedFileTypes = new Map([
   ["application/vnd.openxmlformats-officedocument.presentationml.presentation", { extension: ".pptx", type: "PPT" }],
 ]);
 
+// Next's static asset list is captured at startup. Read new task files from private storage.
+export async function GET(request: Request) {
+  const auth = await requireApiUser();
+  if ("response" in auth) return auth.response;
+  const key = new URL(request.url).searchParams.get("taskFile") ?? "";
+  if (!isTaskFileKey(key)) {
+    return NextResponse.json({ message: "无效文件标识。" }, { status: 400 });
+  }
+  const type = [...allowedFileTypes.entries()].find(([, info]) => key.endsWith(info.extension))?.[0];
+  try {
+    const bytes = await readFile(path.join(process.cwd(), ".local", "guide-files", key));
+    return new Response(new Uint8Array(bytes), { headers: {
+      "Content-Type": type || "application/octet-stream",
+      "Content-Disposition": (type?.startsWith("image/") ? "inline" : "attachment") + '; filename="' + path.basename(key) + '"',
+      "Cache-Control": "private, no-store", "X-Content-Type-Options": "nosniff",
+    } });
+  } catch {
+    return NextResponse.json({ message: "未找到该附件。" }, { status: 404 });
+  }
+}
+
 export async function POST(request: Request) {
   const auth = await requireApiUser();
   if ("response" in auth) return auth.response;
@@ -34,7 +56,9 @@ export async function POST(request: Request) {
     }
 
     const monthDir = currentMonthDir();
-    const targetDir = path.join(process.cwd(), "public", "uploads", "product-guide", monthDir);
+    const taskFile = formData.get("purpose") === "task";
+    const targetDir = taskFile ? path.join(process.cwd(), ".local", "guide-files", monthDir)
+      : path.join(process.cwd(), "public", "uploads", "product-guide", monthDir);
     await mkdir(targetDir, { recursive: true });
 
     const uploadedFiles = [];
@@ -55,7 +79,7 @@ export async function POST(request: Request) {
 
       uploadedFiles.push({
         name: sanitizeDisplayName(file.name),
-        url: `/uploads/product-guide/${monthDir}/${fileName}`,
+        url: taskFile ? `${taskFilePrefix}${monthDir}/${fileName}` : `/uploads/product-guide/${monthDir}/${fileName}`,
         type: fileType.type,
       });
     }

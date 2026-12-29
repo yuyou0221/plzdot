@@ -123,6 +123,7 @@ type ModelingTaskRow = {
   blockedDays: number | null;
   blockType: string | null;
   lastUpdatedAt: Date | null;
+  updatedAt: Date;
 };
 
 type FeedbackRow = {
@@ -184,7 +185,6 @@ export async function getModelingScheduleData(): Promise<ModelingScheduleData> {
           ],
         },
         orderBy: [{ plannedLaunchDate: "asc" }, { id: "asc" }],
-        take: 300,
         select: {
           id: true,
           projectName: true,
@@ -196,7 +196,6 @@ export async function getModelingScheduleData(): Promise<ModelingScheduleData> {
       }),
       prisma.modelingTask.findMany({
         orderBy: [{ updatedAt: "desc" }, { id: "asc" }],
-        take: 1200,
         select: {
           id: true,
           projectId: true,
@@ -234,6 +233,7 @@ export async function getModelingScheduleData(): Promise<ModelingScheduleData> {
           blockedDays: true,
           blockType: true,
           lastUpdatedAt: true,
+          updatedAt: true,
         },
       }),
       prisma.user.findMany({
@@ -276,7 +276,6 @@ export async function getModelingScheduleData(): Promise<ModelingScheduleData> {
         ? prisma.modelingFeedback.findMany({
             where: { modelingTaskId: { in: formalRealTaskIds } },
             orderBy: [{ roundNo: "desc" }, { feedbackAt: "desc" }, { createdAt: "desc" }],
-            take: 800,
             select: {
               id: true,
               modelingTaskId: true,
@@ -295,7 +294,6 @@ export async function getModelingScheduleData(): Promise<ModelingScheduleData> {
         ? prisma.modelingWorkLog.findMany({
             where: { modelingTaskId: { in: formalRealTaskIds } },
             orderBy: [{ endedAt: "desc" }, { createdAt: "desc" }],
-            take: 1000,
             select: {
               id: true,
               modelingTaskId: true,
@@ -670,7 +668,7 @@ function buildRealTasks(
     }
 
     const history = feedbackHistoryByTaskId.get(feedback.modelingTaskId) ?? [];
-    if (history.length < 12) {
+    {
       history.push({
         id: feedback.id,
         feedbackType: feedback.feedbackType,
@@ -681,6 +679,8 @@ function buildRealTasks(
         content: feedback.content,
         status: feedback.status,
         attachmentUrl: feedback.attachmentUrl ?? undefined,
+        deliverables: readSubmissionSnapshot(feedback.submissionSnapshot).deliverableUrls,
+        previousAcceptance: feedback.feedbackType === "已通过款式重开" ? readSubmissionSnapshot(feedback.submissionSnapshot).content : undefined,
       });
       feedbackHistoryByTaskId.set(feedback.modelingTaskId, history);
     }
@@ -708,17 +708,14 @@ function buildRealTasks(
     const modeler = task.modelerId ? modelerById.get(task.modelerId) : undefined;
     const vendor = task.outsourceVendorId ? vendorById.get(task.outsourceVendorId) : undefined;
     const completion = completedModelingByProjectId.get(task.projectId);
-    const isCompletedBySchedule = Boolean(completion);
-    const status = isCompletedBySchedule ? "已通过" : normalizeStatus(task.status, task.isOutsourced);
+    // A downstream milestone is useful context, never evidence of individual acceptance.
+    const status = normalizeStatus(task.status, task.isOutsourced);
     const latestFeedback = latestFeedbackByTaskId.get(task.id);
     const latestSubmission = latestSubmissionByTaskId.get(task.id);
     const latestSubmissionSnapshot = readSubmissionSnapshot(latestSubmission?.submissionSnapshot);
-    const actualFinishDate = isCompletedBySchedule
-      ? task.actualFinishDate ?? completion?.completionDate ?? task.plannedFinishDate
-      : task.actualFinishDate;
-    const lastUpdatedAt = isCompletedBySchedule ? actualFinishDate ?? task.lastUpdatedAt : task.lastUpdatedAt;
+    const { actualFinishDate, lastUpdatedAt } = task;
     const consumedWorkdays = task.actualWorkdays ?? consumedDays(task.actualStartDate ?? task.plannedStartDate, actualFinishDate);
-    const staleDays = isCompletedBySchedule ? 0 : daysSince(lastUpdatedAt);
+    const staleDays = daysSince(lastUpdatedAt);
 
     return {
       id: task.id,
@@ -738,7 +735,9 @@ function buildRealTasks(
       difficulty: task.difficulty || "常规",
       estimatedWorkdays: task.estimatedWorkdays || 7,
       consumedWorkdays,
-      originalArtStatus: isCompletedBySchedule ? "原画已过审" : task.originalArtStatus,
+      originalArtStatus: task.originalArtStatus,
+      scheduleAdvanced: Boolean(completion),
+      recordVersion: task.updatedAt.toISOString(),
       originalArtApprovedDate: formatDate(task.originalArtApprovedDate),
       modelerId: task.modelerId ?? undefined,
       modelerName: modeler?.name,
@@ -758,27 +757,25 @@ function buildRealTasks(
       notes: task.notes ?? undefined,
       feedbackCount: feedbackCountByTaskId.get(task.id) ?? 0,
       reviewRound: task.reviewRound ?? latestFeedback?.roundNo ?? 0,
-      lastFeedbackAt: isCompletedBySchedule ? undefined : formatDate(task.lastFeedbackAt ?? latestFeedback?.feedbackAt),
+      lastFeedbackAt: formatDate(task.lastFeedbackAt ?? latestFeedback?.feedbackAt),
       lastUpdatedAt: formatDate(lastUpdatedAt),
       staleDays,
-      isStale: !isCompletedBySchedule && status === "建模中" && staleDays > 3,
-      blockedDays: isCompletedBySchedule
-        ? 0
-        : (task.blockedDays ?? (reviewBlockedStatuses.has(status) ? Math.max(1, daysSince(task.lastFeedbackAt)) : 0)),
-      blockType: isCompletedBySchedule ? undefined : (task.blockType ?? (reviewBlockedStatuses.has(status) ? (status === "待验收" ? "待产品美术验收" : "送审 / 反馈") : undefined)),
-      latestFeedback: isCompletedBySchedule ? undefined : latestFeedback?.content,
-      feedbackStatus: isCompletedBySchedule ? undefined : latestFeedback?.status,
-      latestSubmissionFeedbackId: isCompletedBySchedule ? undefined : latestSubmission?.id,
-      latestSubmissionContent: isCompletedBySchedule ? undefined : (latestSubmissionSnapshot.content || latestSubmission?.content),
-      latestSubmissionDeliverableUrls: isCompletedBySchedule ? [] : latestSubmissionSnapshot.deliverableUrls,
-      latestSubmissionAt: isCompletedBySchedule ? undefined : (latestSubmissionSnapshot.submittedAt ?? formatDateTime(latestSubmission?.feedbackAt)),
-      latestSubmissionBy: isCompletedBySchedule ? undefined : (latestSubmissionSnapshot.submittedByName ?? latestSubmission?.feedbackByName ?? undefined),
-      latestSubmissionStatus: isCompletedBySchedule ? undefined : latestSubmission?.status,
-      feedbackHistory: isCompletedBySchedule ? [] : (feedbackHistoryByTaskId.get(task.id) ?? []),
+      isStale: status === "建模中" && staleDays > 3,
+      blockedDays: (task.blockedDays ?? (reviewBlockedStatuses.has(status) ? Math.max(1, daysSince(task.lastFeedbackAt)) : 0)),
+      blockType: (task.blockType ?? (reviewBlockedStatuses.has(status) ? (status === "待验收" ? "待产品美术验收" : "送审 / 反馈") : undefined)),
+      latestFeedback: latestFeedback?.content,
+      feedbackStatus: latestFeedback?.status,
+      latestSubmissionFeedbackId: latestSubmission?.id,
+      latestSubmissionContent: (latestSubmissionSnapshot.content || latestSubmission?.content),
+      latestSubmissionDeliverableUrls: latestSubmissionSnapshot.deliverableUrls,
+      latestSubmissionAt: (latestSubmissionSnapshot.submittedAt ?? formatDateTime(latestSubmission?.feedbackAt)),
+      latestSubmissionBy: (latestSubmissionSnapshot.submittedByName ?? latestSubmission?.feedbackByName ?? undefined),
+      latestSubmissionStatus: latestSubmission?.status,
+      feedbackHistory: (feedbackHistoryByTaskId.get(task.id) ?? []),
       workLogs: workLogsByTaskId.get(task.id) ?? [],
       workLogCount: workLogCountByTaskId.get(task.id) ?? 0,
       isVirtual: false,
-      canDragAssign: !task.modelerId && !task.isOutsourced && status === "未分配" && !isCompletedBySchedule,
+      canDragAssign: !task.modelerId && !task.isOutsourced && status === "未分配",
     };
   });
 }
@@ -947,7 +944,7 @@ function buildProjectSummaries(
       );
       const isCompletedBySchedule = completedModelingByProjectId.has(project.id);
 
-      if (isCompletedBySchedule) {
+      if (isVirtual && isCompletedBySchedule) {
         const totalStyles = formalProjectTasks.length || progress?.totalRequiredStyles || project.styleCount || 0;
 
         return {

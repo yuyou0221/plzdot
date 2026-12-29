@@ -1,3 +1,4 @@
+import { guideFileLink } from "@/lib/product-guide-files";
 import { NextResponse } from "next/server";
 import { requireApiUser } from "@/lib/auth/api";
 import {
@@ -27,6 +28,24 @@ export async function POST(request: Request) {
       return NextResponse.json({ ok: false, message: "强制、历史、Excel 类任务事实仅管理者可写。" }, { status: 403 });
     }
 
+    if (event.sourceModule === "product-guide") {
+      event.operatorId = auth.user.id;
+      event.operatorName = auth.user.name;
+      if (event.eventType === "task_submitted_for_review") {
+        const p = event.payload;
+        if (typeof p.reviewTarget !== "string" || !p.reviewTarget.trim() || p.reviewTarget.length > 200
+          || (typeof p.submittedAt === "string" && typeof p.expectedFinishDate === "string" && p.submittedAt > p.expectedFinishDate)
+          || (p.feedbackDue && (typeof p.feedbackDue !== "string" || !/^\d{4}-\d\d-\d\d$/.test(p.feedbackDue)
+            || !Number.isFinite(Date.parse(p.feedbackDue)) || new Date(p.feedbackDue).toISOString().slice(0, 10) !== p.feedbackDue
+            || (typeof p.submittedAt === "string" && p.feedbackDue < p.submittedAt)))
+          || (p.materials !== undefined && (!Array.isArray(p.materials) || p.materials.length > 20
+            || p.materials.some((url) => typeof url !== "string" || url.length > 2048 || !guideFileLink(url))))) {
+          return NextResponse.json({ ok: false, message: "请核对送审对象、预计完成日期和附件数量。" }, { status: 400 });
+        }
+        p.status = "送审中";
+        p.previousReview ??= "";
+      }
+    }
     const result = await ingestTaskFactEventAndRecalculate(event);
 
     if (!result.ok) {

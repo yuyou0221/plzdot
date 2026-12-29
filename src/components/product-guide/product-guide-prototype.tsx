@@ -1,8 +1,10 @@
 ﻿"use client";
 
+import { newRequestId } from "./request-id";
 import { useEffect, useMemo, useState, useTransition } from "react";
 import { useRouter } from "next/navigation";
 import {
+  CirclePause, FileQuestion, GitPullRequest, Send, SlidersHorizontal,
   AlertTriangle,
   ArrowRight,
   Bell,
@@ -18,7 +20,8 @@ import {
   X,
 } from "lucide-react";
 import clsx from "clsx";
-import { AppSideNav } from "@/components/layout/app-side-nav";
+import { FollowBoard, FollowButton, FollowNotice } from "./follow-ups";
+import { PlatformRail } from "@/components/layout/platform-rail";
 import type { AuthUser } from "@/lib/auth/permissions";
 import { classifyProductGuideWeeklyTask, currentProductGuideWeekWindow } from "@/lib/product-guide-weekly-work";
 import type { ProductGuideStyleSummary } from "@/lib/product-guide-types";
@@ -26,7 +29,7 @@ import type { ProjectCard } from "@/lib/sample-schedule";
 import type { ProductGuidePageData as ProductGuidePrototypeScheduleData } from "@/lib/product-guide-prototype-data";
 import { scheduleMilestones } from "@/lib/schedule-domain/milestones";
 
-type PageKey = "workbench" | "plan" | "forecast" | "week" | "detail";
+type PageKey = "personal" | "follow" | "workbench" | "plan" | "forecast" | "week" | "detail";
 type WorkbenchPageKey = "task" | "messages" | "approval";
 type RiskLevel = "done" | "doneLate" | "normal" | "risk" | "delay";
 
@@ -37,6 +40,7 @@ type PrototypeProject = {
   name: string;
   code: string;
   team: string;
+  plannedStyles?: number;
   productOwner: string;
   artOwner: string;
   licensor: string;
@@ -72,6 +76,9 @@ type PrototypeTask = {
   name: string;
   milestone: string;
   owner: string;
+  assignedId?: string;
+  followUp?: string | null;
+  review?: ScheduleTaskRow["review"];
   plannedStart: string;
   forecastStart: string;
   calculatedStart: string;
@@ -80,6 +87,7 @@ type PrototypeTask = {
   calculatedFinish: string;
   latestFinish: string;
   expectedFinish: string;
+  recordedExpected?: string;
   actualStart?: string;
   actualFinish?: string;
   inferredFinish?: string;
@@ -197,7 +205,7 @@ type TaskOperationOptions = {
   missingPredecessorIds?: string[];
 };
 
-type QuickTaskAction = "expected-finish" | "block" | "unblock" | "submit-review" | "note";
+type QuickTaskAction = "expected-finish" | "block" | "unblock" | "submit-review" | "note" | "pause" | "resume";
 
 type TaskOperationAvailability = {
   canRun: boolean;
@@ -215,7 +223,66 @@ type TaskOperationDraft = {
   reviewTarget: string;
   submittedAt: string;
   overrideReason: string;
+  materials?: string[];
+  previousReview?: string;
+  feedbackDue?: string;
 };
+
+type InputPatch = Partial<Omit<TaskOperationDraft, "taskKey" | "previousReview">>;
+
+function useTaskDrafts() {
+  const [edits, setEdits] = useState<Record<string, InputPatch>>({});
+  const count = Object.keys(edits).length;
+  useEffect(() => {
+    if (!count) return;
+    function warn(event: BeforeUnloadEvent) {
+      event.preventDefault();
+      event.returnValue = true;
+    }
+    function leaving(event: MouseEvent) {
+      const link = event.target instanceof Element ? event.target.closest("a") : null;
+      if (!link || link.target === "_blank" || link.hasAttribute("download") || event.ctrlKey || event.metaKey ||
+        event.shiftKey || event.altKey || event.button !== 0 || event.defaultPrevented) return;
+      if (link.pathname === window.location.pathname && link.search === window.location.search && link.origin === window.location.origin) return;
+      if (!window.confirm("离开产品组将丢失未提交的任务输入，继续离开？")) {
+        event.preventDefault();
+        event.stopPropagation();
+      }
+    }
+    window.addEventListener("beforeunload", warn);
+    document.addEventListener("click", leaving, true);
+    return () => {
+      window.removeEventListener("beforeunload", warn);
+      document.removeEventListener("click", leaving, true);
+    };
+  }, [count]);
+
+  function update(key: string, patch: InputPatch, defaults: TaskOperationDraft) {
+    setEdits(prev => {
+      const item = { ...prev[key], ...patch };
+      for (const name of Object.keys(item) as Array<keyof InputPatch>) {
+        const empty = name === "materials" ? [] : "";
+        if (JSON.stringify(item[name] ?? empty) === JSON.stringify(defaults[name] ?? empty)) delete item[name];
+      }
+      const next = { ...prev };
+      if (Object.keys(item).length) next[key] = item;
+      else delete next[key];
+      return next;
+    });
+  }
+  function clear(key: string, fields?: Array<keyof InputPatch>) {
+    setEdits(prev => {
+      if (!prev[key]) return prev;
+      const next = { ...prev };
+      const item = { ...prev[key] };
+      for (const name of fields ?? []) delete item[name];
+      if (fields && Object.keys(item).length) next[key] = item;
+      else delete next[key];
+      return next;
+    });
+  }
+  return { count, edits, update, clear };
+}
 
 type StyleListContext = {
   project: PrototypeProject;
@@ -242,6 +309,8 @@ type TaskAttachmentDraft = StyleImageDraft & {
 };
 
 type TaskReviewRecord = {
+  author?: string;
+  reviewId?: string;
   id: string;
   operationLabel: string;
   reviewTarget: string;
@@ -317,10 +386,12 @@ const riskClass: Record<RiskLevel, string> = {
   doneLate: "border-emerald-700 bg-emerald-700 text-white",
   normal: "border-slate-200 bg-white text-slate-900",
   risk: "border-amber-300 bg-amber-100 text-amber-950",
-  delay: "border-rose-500 bg-rose-500 text-white",
+  delay: "border-rose-200 bg-rose-50 text-rose-800",
 };
 
 const pages: Array<{ key: PageKey; label: string; icon: typeof Gauge }> = [
+  { key: "personal", label: "我的工作", icon: ListChecks },
+  { key: "follow", label: "跟进清单", icon: Bell },
   { key: "workbench", label: "工作台", icon: Gauge },
   { key: "plan", label: "产品规划", icon: CalendarDays },
   { key: "forecast", label: "压力预测", icon: AlertTriangle },
@@ -368,14 +439,14 @@ function operationAvailability(project: PrototypeProject, task: PrototypeTask, o
     const missingIdentityReason = missingTaskIdentityReason(project, task);
     if (missingIdentityReason) return { canRun: false, reason: missingIdentityReason };
     if (isCancelledStatus(task.status)) return { canRun: false, reason: "当前任务已取消，不能继续上传附件。" };
-    return { canRun: true, reason: "附件关联仅在本页暂存。" };
+    return { canRun: true, reason: "关联到当前任务，刷新后仍可查看。" };
   }
 
   if (operation.kind === "review") {
     const missingIdentityReason = missingTaskIdentityReason(project, task);
     if (missingIdentityReason) return { canRun: false, reason: missingIdentityReason };
     if (isCancelledStatus(task.status)) return { canRun: false, reason: "当前任务已取消，不能继续记录审核 / 送审。" };
-    return { canRun: true, reason: "仅暂存草稿，正式送审请使用“送审”。" };
+    return { canRun: true, reason: "保存团队草稿，稍后可带入送审表单。" };
   }
 
   if (operation.label !== "开始" && operation.label !== "完成") {
@@ -400,6 +471,7 @@ function operationAvailability(project: PrototypeProject, task: PrototypeTask, o
   const predecessorReason = missingPredecessorReason(task);
 
   if (operation.label === "开始") {
+    if (task.status.includes("送审")) return { canRun: false, reason: "当前任务等待反馈。" };
     if (isBlockedStatus(task.status)) {
       return { canRun: false, reason: "当前任务处于阻塞状态，请先解除阻塞或由管理层补录。" };
     }
@@ -506,7 +578,7 @@ function defaultTaskOperationDraft(taskKey: string, task: PrototypeTask): TaskOp
     expectedFinishDate,
     note: "",
     blockReason: "",
-    reviewTarget: "版权方 / 审核方",
+    reviewTarget: "",
     submittedAt: todayDateOnly(),
     overrideReason: "",
   };
@@ -561,19 +633,19 @@ function styleEstimatedWorkdaysFromFeedback(feedback: string) {
 
 function styleOriginalArtApprovedDateFromFeedback(feedback: string) {
   const match = feedback.match(/原画过审\s*(\d{4}-\d{2}-\d{2})/);
-  return match?.[1] ?? todayDateOnly();
+  return match?.[1] ?? "";
 }
 
 function createStyleDraftRow(project: PrototypeProject, sequence: number, isFirstModelingStyle = false): StyleListDraftRow {
   return {
     rowId: createLocalRowId("style-row"),
     styleSequence: String(sequence),
-    styleName: isFirstModelingStyle ? "第一款建模款式" : `款式 ${sequence}`,
+    styleName: "",
     isRequired: true,
     isFirstModelingStyle,
     difficulty: isFirstModelingStyle ? "中" : "低",
     estimatedWorkdays: isFirstModelingStyle ? "7" : "4",
-    originalArtApprovedDate: todayDateOnly(),
+    originalArtApprovedDate: "",
     referenceImageUrlsText: "",
     referenceImages: [],
     notes: isFirstModelingStyle ? "第一款，由任务 7 启动。" : "其余款式，由任务 10 启动。",
@@ -633,7 +705,9 @@ function validateStyleDraftRows(rows: StyleListDraftRow[]) {
 }
 
 function operationsForTask(task: PrototypeTask) {
-  return taskOperationConfig[task.no]?.operations ?? taskOps(task.name, ["开始", "结束"]).operations;
+  const base = taskOperationConfig[task.no]?.operations ?? taskOps(task.name, ["开始", "结束"]).operations;
+  const extras = taskOps(task.name, ["上传附件", "审核草稿"]).operations;
+  return [...base, ...extras.filter((item) => !base.some((op) => op.kind === item.kind))];
 }
 
 function operationTone(kind: TaskOperationKind) {
@@ -730,12 +804,13 @@ async function executeIntegrationRequest(request: IntegrationRequest): Promise<I
 }
 
 async function uploadProductGuideImages(files: File[]): Promise<StyleImageDraft[]> {
-  return uploadProductGuideFiles(files);
+  return uploadProductGuideFiles(files, true);
 }
 
-async function uploadProductGuideFiles(files: File[]): Promise<StyleImageDraft[]> {
+async function uploadProductGuideFiles(files: File[], taskFile = false): Promise<StyleImageDraft[]> {
   const formData = new FormData();
 
+  if (taskFile) formData.set("purpose", "task");
   files.forEach((file) => formData.append("files", file));
 
   const response = await fetch("/api/product-guide/uploads", {
@@ -782,44 +857,34 @@ function taskAttachmentFromFile(file: StyleImageDraft, operationLabel: string): 
   };
 }
 
-function taskAttachmentKey(project: PrototypeProject, task: PrototypeTask) {
-  return `${project.id}:${task.no}`;
-}
+type GuideSubmission = { feedbackDue?: string; id: string; target: string; date: string; note: string; due: string; operatorName: string; files: string[] };
+type SubmittedList = { id: string; author: string; at: string; version: number; plan?: number; countNote?: string;
+  required: number; styles: Array<{ styleName: string; styleSequence: string; isRequired: boolean }> };
+type TaskNotes = { key: string; series: SubmittedList[]; files: TaskAttachmentDraft[]; drafts: TaskReviewRecord[]; submissions: GuideSubmission[]; error?: string };
 
-function buildAttachmentIntegrationLog(project: PrototypeProject, task: PrototypeTask, operation: TaskOperation, attachments: TaskAttachmentDraft[]): IntegrationLog {
-  return {
-    title: operation.label,
-    summary: `本页暂存了 ${attachments.length} 个附件关联，离开工作台后关联会丢失。`,
-    exchanges: [
-      {
-        label: `${operation.label} -> 产品组附件记录`,
-        method: "POST",
-        path: "product-guide-local:task-attachments",
-        payload: {
-          sourceModule: "product-guide",
-          projectId: project.id,
-          projectName: project.name,
-          projectTaskId: task.projectTaskId,
-          taskNo: task.no,
-          taskName: task.name,
-          operation: operation.label,
-          attachmentUrls: attachments.map((attachment) => ({
-            name: attachment.name,
-            url: attachment.url,
-            type: attachment.type,
-          })),
-          note: "附件记录暂存在产品组工作台本地状态；不触发项目排期重算。",
-        },
-        ok: true,
-        status: 200,
-        response: {
-          ok: true,
-          message: "产品组工作台已记录附件。",
-          attachmentCount: attachments.length,
-        },
-      },
-    ],
-  };
+async function requestTaskNotes(key: string, project: string, no: number, input?: Record<string, unknown>): Promise<TaskNotes> {
+  const res = await fetch("/api/product-guide/task-records?" + new URLSearchParams({ project, task: String(no) }), {
+    cache: "no-store", ...(input && { method: "POST", headers: { "Content-Type": "application/json" },
+      body: JSON.stringify({ requestId: newRequestId(), ...input }) }),
+  });
+  const data = await res.json();
+  if (!res.ok) throw new Error(data.message || "未能读取记录，请刷新核对。");
+  const files: TaskAttachmentDraft[] = [];
+  const drafts: TaskReviewRecord[] = [];
+  const series: SubmittedList[] = [];
+  for (const entry of data.entries) {
+    const time = formatDisplayDateTime(entry.createdAt);
+    if (entry.kind === "series") {
+      series.push({ ...entry.body, id: entry.id, at: time, author: entry.authorName });
+    } else if (entry.kind === "files") {
+      entry.body.files.forEach((file: StyleImageDraft, i: number) => files.push({
+        ...file, operationLabel: entry.authorName, id: entry.id + i, uploadedAt: time,
+      }));
+    } else {
+      drafts.push({ ...entry.body, id: entry.id, recordedAt: time, author: entry.authorName, reviewId: entry.reviewId });
+    }
+  }
+  return { key, files, drafts, series, submissions: data.submissions };
 }
 
 function defaultTaskReviewRecordDraft() {
@@ -827,45 +892,9 @@ function defaultTaskReviewRecordDraft() {
     reviewTarget: "版权方",
     submittedAt: todayDateOnly(),
     expectedFeedbackDate: "",
-    result: "已送审",
+    result: "待送审",
     feedbackContent: "",
     attachmentUrlsText: "",
-  };
-}
-
-function buildReviewRecordIntegrationLog(project: PrototypeProject, task: PrototypeTask, record: TaskReviewRecord): IntegrationLog {
-  return {
-    title: record.operationLabel,
-    summary: "审核记录仅在本页暂存，离开工作台后会丢失，未提交送审。",
-    exchanges: [
-      {
-        label: `${record.operationLabel} -> 产品组审核记录`,
-        method: "POST",
-        path: "product-guide-local:review-records",
-        payload: {
-          sourceModule: "product-guide",
-          projectId: project.id,
-          projectName: project.name,
-          projectTaskId: task.projectTaskId,
-          taskNo: task.no,
-          taskName: task.name,
-          operation: record.operationLabel,
-          reviewTarget: record.reviewTarget,
-          submittedAt: record.submittedAt,
-          expectedFeedbackDate: record.expectedFeedbackDate,
-          result: record.result,
-          feedbackContent: record.feedbackContent,
-          attachmentUrls: record.attachmentUrls,
-          note: "审核 / 送审记录暂存在产品组工作台本地状态；不触发项目排期重算。",
-        },
-        ok: true,
-        status: 200,
-        response: {
-          ok: true,
-          message: "审核草稿仅在本页暂存，未提交送审。",
-        },
-      },
-    ],
   };
 }
 
@@ -953,7 +982,7 @@ function taskFactEventRequest(project: PrototypeProject, task: PrototypeTask, op
   };
 }
 
-function styleSubmissionRequest(project: PrototypeProject, operatorId: string, operatorName: string, rows: StyleListDraftRow[] = defaultStyleDraftRows(project)): IntegrationRequest {
+function styleSubmissionRequest(project: PrototypeProject, operatorId: string, operatorName: string, rows: StyleListDraftRow[] = defaultStyleDraftRows(project), countNote = "", returnedEvent?: string): IntegrationRequest {
   const task7 = project.tasks.find((task) => task.no === 7);
   const task10 = project.tasks.find((task) => task.no === 10);
 
@@ -963,6 +992,7 @@ function styleSubmissionRequest(project: PrototypeProject, operatorId: string, o
     path: "/api/modeling/style-submissions",
     payload: {
       sourceRequestId: createPrototypeRequestId("style-submission"),
+      countNote: countNote.trim(), returnedEvent,
       submittedAt: occurredAtWithChinaOffset(),
       submittedByUserId: operatorId,
       submittedByName: operatorName,
@@ -1095,7 +1125,9 @@ function quickTaskActionLabel(action: QuickTaskAction) {
     "expected-finish": "更新预计完成",
     block: "标记阻塞",
     unblock: "解除阻塞",
-    "submit-review": "送审",
+    "submit-review": "正式送审",
+    pause: "暂停任务",
+    resume: "恢复推进",
     note: "记录备注",
   };
 
@@ -1107,7 +1139,9 @@ function quickTaskActionHelper(action: QuickTaskAction) {
     "expected-finish": "写入预计完成日期，并触发项目排期重算。",
     block: "写入阻塞原因，项目排期会重新判断压力。",
     unblock: "解除阻塞并恢复进行中。",
-    "submit-review": "记录送审节点，不等同于任务完成。",
+    "submit-review": "写入送审版本及材料，等待反馈。",
+    pause: "在备注中说明原因。",
+    resume: "恢复为进行中，保留暂停记录。",
     note: "只更新当前进度说明，也会记录为任务事实。",
   };
 
@@ -1119,6 +1153,13 @@ function quickTaskActionDisabledReason(action: QuickTaskAction, draft: TaskOpera
   if (identityReason) return identityReason;
   if (isCancelledStatus(task.status) || task.status.includes("停用")) return "当前任务不可操作。";
   if (action !== "note" && (isDoneStatus(task.status) || task.actualFinish)) return "该任务已完成。";
+  if (action === "pause" && (!isStartedStatus(task) || isBlockedStatus(task.status) || task.status.includes("送审") || isPausedStatus(task.status))) return "仅可暂停进行中的任务。";
+  if (action === "pause" && !draft.note.trim()) return "请先在备注中填写暂停原因。";
+  if (action === "resume" && !isPausedStatus(task.status)) return "仅可恢复暂停任务。";
+  if (isPausedStatus(task.status) && ["submit-review", "block"].includes(action)) return "请先恢复推进。";
+  if (action === "submit-review" && task.missingPredecessors.length) return "请先核对前置任务。";
+  if (action === "submit-review" && draft.feedbackDue && draft.feedbackDue < draft.submittedAt) return "预计反馈日期不能早于送审日期。";
+  if (action === "submit-review" && draft.expectedFinishDate && draft.expectedFinishDate < draft.submittedAt) return "预计完成不能早于送审日期。";
   if (action === "expected-finish" && !draft.expectedFinishDate) return "请先填写预计完成日期。";
   if (action === "submit-review" && isBlockedStatus(task.status)) return "请先解除阻塞，再送审。";
   if (action === "block" && !draft.blockReason.trim()) return "请先填写阻塞原因。";
@@ -1138,6 +1179,11 @@ function buildQuickTaskFactRequest(
   draft: TaskOperationDraft,
 ): IntegrationRequest {
   const baseNote = draft.note.trim();
+  if (action === "pause" || action === "resume") {
+    return taskFactEventRequest(project, task, operatorId, operatorName, action === "pause" ? "task_paused" : "task_resumed", {
+      status: action === "pause" ? "暂停" : "进行中", note: baseNote || "恢复推进",
+    });
+  }
 
   if (action === "expected-finish") {
     return taskFactEventRequest(project, task, operatorId, operatorName, "task_expected_finish_updated", {
@@ -1169,7 +1215,7 @@ function buildQuickTaskFactRequest(
       submittedAt: draft.submittedAt,
       expectedFinishDate: draft.expectedFinishDate || draft.submittedAt,
       status: "送审中",
-      reviewTarget: draft.reviewTarget.trim(),
+      feedbackDue: draft.feedbackDue || "", reviewTarget: draft.reviewTarget.trim(), materials: draft.materials ?? [], previousReview: draft.previousReview ?? "",
       ...(baseNote ? { note: baseNote } : {}),
     });
   }
@@ -1285,13 +1331,14 @@ function applyTaskFactExchangeToScheduleRows(rows: ScheduleTaskRow[], exchange: 
     const statuses: Record<string, string> = {
       task_expected_finish_updated: "进行中",
       task_blocked: "阻塞",
-      task_unblocked: "进行中",
+      task_unblocked: "进行中", task_paused: "暂停", task_resumed: "进行中",
       task_submitted_for_review: "送审中",
     };
     if (statuses[eventType]) {
       return {
         ...updated,
         expectedFinishDate: textOrUndefined(payload.expectedFinishDate) ?? row.expectedFinishDate,
+        recordedExpected: textOrUndefined(payload.expectedFinishDate) ?? row.recordedExpected,
         taskStatus: textOrUndefined(payload.status) ?? statuses[eventType],
       };
     }
@@ -1336,7 +1383,10 @@ function buildProjectsFromScheduleData(data: ProductGuidePrototypeScheduleData):
       const forecast = buildMilestoneMonthMap(cards, "forecast");
       const productOwner = businessText(master?.projectOwnerName, detail?.owner, "待补充产品研发");
       const artOwner = businessText(master?.artOwnerName, detail?.artOwner, "待补充产品美术");
-      const tasks = taskRows.map((task) => scheduleTaskToPrototypeTask(task, { productOwner, artOwner }));
+      const tasks = taskRows.map((task) => scheduleTaskToPrototypeTask({
+        ...task, assignedId: task.assignedTo ? task.assignedId :
+          (task.taskNo >= 4 && task.taskNo <= 10 ? master?.artAccount : master?.productAccount),
+      }, { productOwner, artOwner }));
       const currentTask = detail?.currentTask ?? firstActionableTask(tasks)?.name ?? "待同步";
       const currentTaskRow = tasks.find((task) => task.name === currentTask) ?? firstActionableTask(tasks);
       const risk = normalizeRiskLevel(detail?.riskLevel ?? worstRisk(tasks));
@@ -1347,6 +1397,7 @@ function buildProjectsFromScheduleData(data: ProductGuidePrototypeScheduleData):
         id: projectId,
         name: master?.projectName ?? detail?.name ?? firstTask?.projectName ?? cards[0]?.name ?? projectId,
         code: master?.projectCode ?? firstTask?.projectCode ?? projectId,
+        plannedStyles: master?.plannedStyles,
         team: businessText(master?.projectTeamName, detail?.projectTeam, "待补充项目组"),
         productOwner,
         artOwner,
@@ -1394,7 +1445,10 @@ function scheduleTaskToPrototypeTask(row: ScheduleTaskRow, owners: { productOwne
     no: row.taskNo,
     name: row.taskName || `任务 ${row.taskNo}`,
     milestone: row.milestoneType,
-    owner: ownerForTaskNo(row.taskNo, owners),
+    owner: row.assignedTo || ownerForTaskNo(row.taskNo, owners),
+    assignedId: row.assignedId,
+    followUp: row.followUp,
+    review: row.review,
     plannedStart,
     forecastStart,
     calculatedStart,
@@ -1403,6 +1457,7 @@ function scheduleTaskToPrototypeTask(row: ScheduleTaskRow, owners: { productOwne
     calculatedFinish,
     latestFinish,
     expectedFinish,
+    recordedExpected: row.recordedExpected,
     actualStart,
     actualFinish,
     inferredFinish: textOrUndefined(row.inferredCompletionDate),
@@ -1582,11 +1637,24 @@ function buildReturnMessages(): ReturnMessage[] {
 }
 
 async function fetchModelingReturnMessages(projects: PrototypeProject[]) {
-  const response = await fetch("/api/modeling/product-guide-events?limit=100", { cache: "no-store" });
-  const result = await response.json().catch(() => ({}));
-  const events = isRecord(result) && Array.isArray(result.events) ? result.events : [];
-
-  return modelingEventsToReturnMessages(events.filter(isModelingProductGuideEvent), projects);
+  const events: ModelingProductGuideEvent[] = [];
+  for (let index = 0; index < projects.length; index += 30) {
+    const params = new URLSearchParams({ limit: "100" });
+    projects.slice(index, index + 30).forEach((p) => params.append("project", p.id));
+    while (true) {
+      const response = await fetch("/api/modeling/product-guide-events?" + params, { cache: "no-store" });
+      if (!response.ok) throw new Error("建模回传读取失败");
+      const data = await response.json();
+      if (!Array.isArray(data.events)) throw new Error("建模回传数据缺失");
+      events.push(...data.events.filter(isModelingProductGuideEvent));
+      if (data.events.length < 100) break;
+      const cursor = data.events.at(-1)?.eventId;
+      if (!cursor || cursor === params.get("cursor")) throw new Error("无法继续读取回传");
+      params.set("cursor", cursor);
+    }
+  }
+  events.sort((a, b) => b.occurredAt.localeCompare(a.occurredAt) || b.eventId.localeCompare(a.eventId));
+  return modelingEventsToReturnMessages(events, projects);
 }
 
 function modelingEventsToReturnMessages(events: ModelingProductGuideEvent[], projects: PrototypeProject[]): ReturnMessage[] {
@@ -1982,6 +2050,7 @@ export function ProductGuidePrototype({
   currentUserName,
   currentUserRole,
   scheduleData,
+  initialFollow = false,
   formal = false,
 }: {
   currentUser: AuthUser;
@@ -1989,11 +2058,16 @@ export function ProductGuidePrototype({
   currentUserName: string;
   currentUserRole: string;
   scheduleData: ProductGuidePrototypeScheduleData;
+  initialFollow?: boolean;
   formal?: boolean;
 }) {
   const router = useRouter();
   const [refreshing, startRefresh] = useTransition();
-  const [activePage, setActivePage] = useState<PageKey>("workbench");
+  const [scope, setScope] = useState(canUseManagerOverride(currentUser.authRole) ? "team" : "mine");
+  const drafts = useTaskDrafts();
+  const [deskSort, setDeskSort] = useState("due");
+  const [lane, setLane] = useState<Lane>("ready");
+  const [activePage, setActivePage] = useState<PageKey>(formal ? initialFollow ? "follow" : "personal" : "workbench");
   const [workbenchPage, setWorkbenchPage] = useState<WorkbenchPageKey>("task");
   const [activeTeam, setActiveTeam] = useState("");
   const [selectedProjectId, setSelectedProjectId] = useState("");
@@ -2012,7 +2086,7 @@ export function ProductGuidePrototype({
     [localScheduleTasks, localStyleSummaries, scheduleData],
   );
   const projects = useMemo(() => buildProjectsFromScheduleData(effectiveScheduleData), [effectiveScheduleData]);
-  const teamOptions = useMemo(() => uniqueStrings(projects.map((project) => project.team)), [projects]);
+  const teamOptions = useMemo(() => ["全部项目组", ...uniqueStrings(projects.map((project) => project.team))], [projects]);
   const effectiveTeam = teamOptions.includes(activeTeam) ? activeTeam : teamOptions[0] || "无任务";
   const boardMonths = formal || scheduleData.months.length > 0 ? scheduleData.months : fallbackMonths;
   const boardMilestones = scheduleData.milestones.length > 0 ? scheduleData.milestones : milestones;
@@ -2042,7 +2116,7 @@ export function ProductGuidePrototype({
   const teamProjects = useMemo(
     () =>
       projects.filter((project) => {
-        const matchesTeam = project.team === effectiveTeam;
+        const matchesTeam = effectiveTeam === "全部项目组" || project.team === effectiveTeam;
         const query = search.trim().toLowerCase();
         const matchesSearch = !query || [project.name, project.code, project.ip].some((value) => value.toLowerCase().includes(query));
         const matchesRisk = !riskOnly || project.riskLabel === riskLabelFromLevel("risk") || project.riskLabel === riskLabelFromLevel("delay");
@@ -2067,7 +2141,7 @@ export function ProductGuidePrototype({
   useEffect(() => {
     let cancelled = false;
 
-    fetchModelingReturnMessages(projects)
+    fetchModelingReturnMessages(teamProjects)
       .then((messages) => {
         if (cancelled) return;
         setLiveReturnMessages(messages);
@@ -2082,7 +2156,7 @@ export function ProductGuidePrototype({
     return () => {
       cancelled = true;
     };
-  }, [projects]);
+  }, [teamProjects]);
 
   function openProject(projectId: string) {
     if (projectId !== selectedProjectId) setSelectedTaskNo(0);
@@ -2095,6 +2169,11 @@ export function ProductGuidePrototype({
     setSelectedTaskNo(taskNo);
     setWorkbenchPage("task");
     setActivePage("workbench");
+    window.requestAnimationFrame(() => {
+      const summary = document.getElementById("active-task");
+      summary?.focus({ preventScroll: true });
+      summary?.scrollIntoView({ block: window.matchMedia("(max-width: 1000px)").matches ? "start" : "nearest" });
+    });
   }
 
   function mergeSubmittedStyles(styles: ProductGuideStyleSummary[]) {
@@ -2121,82 +2200,57 @@ export function ProductGuidePrototype({
 
   return (
     <div className="min-h-screen bg-[#f4f6f8] text-slate-950">
-      <div className="grid min-h-screen grid-cols-[232px_minmax(0,1fr)] max-lg:grid-cols-1">
-        <aside className="min-w-0 border-r border-slate-200 bg-white px-4 py-5 max-lg:border-b max-lg:border-r-0 max-lg:py-2">
-          <div className="border-b border-slate-200 pb-4 max-lg:hidden">
-            <div className="text-lg font-semibold">产品组工作指引</div>
-            <div className="mt-1 text-sm text-slate-500">{formal ? currentUserName : `五页原型 · ${currentUserName}`}</div>
-          </div>
-          <div className="flex gap-1 overflow-x-auto lg:mt-4 lg:grid lg:gap-2">
-            {pages.map((page) => {
-              const Icon = page.icon;
-
-              return (
-                <button
-                  key={page.key}
-                  type="button"
-                  onClick={() => setActivePage(page.key)}
-                  className={clsx(
-                    "flex h-10 shrink-0 items-center gap-2 rounded-lg px-3 text-sm font-semibold transition",
-                    activePage === page.key ? "bg-rose-50 text-rose-700" : "text-slate-600 hover:bg-slate-50",
-                  )}
-                >
-                  <Icon size={16} className="max-lg:hidden" />
-                  {page.label}
-                </button>
-              );
-            })}
-          </div>
-          <div className="lg:mt-5 lg:border-t lg:border-slate-200 lg:pt-4">
-            <div className="mb-2 px-1 text-xs font-medium text-slate-500 max-lg:hidden">其他模块</div>
-            <AppSideNav currentPath="/product-guide" currentUser={currentUser} />
-          </div>
-          <div className="mt-2 rounded-lg border-slate-200 max-lg:flex max-lg:items-center max-lg:gap-3 lg:mt-5 lg:border lg:p-3">
-            <div className="text-xs font-medium text-slate-500">项目组</div>
-            <select
-              value={effectiveTeam}
-              aria-label="项目组"
-              onChange={(event) => { setActiveTeam(event.target.value); setSelectedProjectId(""); setSelectedTaskNo(0); }}
-              className="h-9 flex-1 rounded-md border border-slate-200 bg-white px-2 text-sm font-semibold text-slate-800 outline-none focus:border-rose-300 focus:ring-2 focus:ring-rose-100 lg:mt-2 lg:w-full"
-            >
-              {(teamOptions.length > 0 ? teamOptions : ["无任务"]).map((team) => (
-                <option key={team}>{team}</option>
-              ))}
-            </select>
-          </div>
-        </aside>
+      <div className="platform guide">
+        <PlatformRail path="/product-guide" user={currentUser}>
+          {pages.filter(p => formal || p.key !== "follow").map(({key,label,icon: Icon}) => (
+            <button type="button" key={key} aria-pressed={activePage === key} onClick={() => setActivePage(key)}>
+              <Icon size={16}/>{label}
+            </button>
+          ))}
+        </PlatformRail>
 
         <main className="min-w-0 px-6 py-5 max-md:px-4">
-          <header className="flex flex-wrap items-center justify-between gap-3">
+          <header className="page-head">
             <div>
-              <h1 className="text-2xl font-semibold tracking-tight">{pages.find((page) => page.key === activePage)?.label}</h1>
-              <div className="mt-1 text-sm text-slate-500" role="status">{effectiveTeam} / {teamProjects.length} 个项目 / {refreshing ? "正在同步最新排期…" : scheduleData.sourceLabel}</div>
+              <h1>{pages.find((page) => page.key === activePage)?.label}</h1>
+              <p role="status">{refreshing ? "正在同步最新排期…" : `${todayDateOnly()}　·　${teamProjects.length} 个项目`}</p>
             </div>
-            <div className="flex flex-wrap items-center gap-2">
-              <label className="relative">
-                <Search className="pointer-events-none absolute left-2.5 top-2.5 text-slate-400" size={15} />
-                <input
-                  value={search}
-                  onChange={(event) => setSearch(event.target.value)}
-                  type="search"
-                  aria-label="搜索产品组项目"
-                  placeholder="搜索项目名称、编号或 IP"
-                  className="h-9 w-56 rounded-lg border border-slate-200 bg-white pl-8 pr-3 text-sm outline-none focus:border-rose-300 focus:ring-2 focus:ring-rose-100"
-                />
+            <div className="control-bar guide-filter">
+              <label className="control-search"><Search size={17}/>
+                <input value={search} onChange={(event) => setSearch(event.target.value)}
+                  type="search" aria-label="搜索产品组项目" placeholder="搜项目、编号或 IP"/>
               </label>
-              <button
-                type="button"
-                onClick={() => setRiskOnly((value) => !value)}
-                className={clsx(
-                  "h-9 rounded-lg border px-3 text-sm font-semibold",
-                  riskOnly ? "border-rose-200 bg-rose-50 text-rose-700" : "border-slate-200 bg-white text-slate-600",
-                )}
-              >
-                只看风险
+              <select value={effectiveTeam} aria-label="项目组"
+                onChange={(event) => { setActiveTeam(event.target.value); setSelectedProjectId(""); setSelectedTaskNo(0); }}>
+                {teamOptions.map((team) => <option key={team}>{team}</option>)}
+              </select>
+              <button type="button" aria-pressed={riskOnly} onClick={() => setRiskOnly((value) => !value)} className="action-quiet">
+                <SlidersHorizontal size={16}/>只看风险
               </button>
             </div>
           </header>
+          <nav aria-label="产品组页面" className="guide-tabs">
+            {pages.filter(p => formal || p.key !== "follow").map(({key,label}) => <button type="button" key={key} aria-pressed={activePage === key}
+              onClick={() => setActivePage(key)}>{label.replace("本周工作指引","本周指引")}</button>)}
+          </nav>
 
+          {drafts.count > 0 && <details className="my-3 rounded-lg border border-amber-200 bg-amber-50 p-3 text-sm text-amber-950">
+            <summary className="font-semibold">有 {drafts.count} 个任务尚未提交 · 仅在当前产品组页面保留输入</summary>
+            <p className="my-2">可切换任务后继续填写。刷新、退出或离开产品组会丢失输入。选择下方任务会清除项目筛选。</p>
+            <div className="flex flex-wrap gap-2">
+              {Object.keys(drafts.edits).map(key => {
+                const pos = key.lastIndexOf(":");
+                const project = projects.find(p => p.id === key.slice(0,pos));
+                const task = project?.tasks.find(t => t.no === Number(key.slice(pos+1)));
+                return project && task ? <button key={key} type="button" className="action-quiet" onClick={() => {
+                  setActiveTeam(""); setRiskOnly(false); setSearch(""); openTask(project.id,task.no);
+                }}>{project.name} · #{task.no} {task.name}</button>
+                  : <button type="button" key={key} className="action-quiet" onClick={() => {
+                    if (window.confirm("该任务已不在当前项目中，放弃未提交的输入？")) drafts.clear(key);
+                  }}>清除已移出任务的输入</button>;
+              })}
+            </div>
+          </details>}
           <div className="mt-5">
             {!teamProjects.length ? (
               <div className="border-y border-slate-200 py-10 text-center text-sm text-slate-600" role="status">
@@ -2204,8 +2258,16 @@ export function ProductGuidePrototype({
                   <>没有符合条件的项目。<button type="button" className="ml-2 font-semibold text-rose-700" onClick={() => { setSearch(""); setRiskOnly(false); }}>清除筛选</button></>
                 ) : "暂无项目任务，请核对排期数据。"}
               </div>
+            ) : activePage === "personal" ? (
+              <>
+                {formal && <FollowNotice projects={teamProjects} today={todayDateOnly()} show={() => setActivePage("follow")} />}
+                <PersonalDesk projects={teamProjects} user={currentUser} open={openTask} scope={scope} setScope={setScope} lane={lane} setLane={setLane} sort={deskSort} setSort={setDeskSort} />
+              </>
+            ) : activePage === "follow" ? (
+              <FollowBoard projects={teamProjects} today={todayDateOnly()} open={openTask}/>
             ) : activePage === "workbench" ? (
               <WorkbenchPage
+                drafts={drafts}
                 refreshing={refreshing}
                 projects={teamProjects}
                 guideTasks={visibleGuideTasks}
@@ -2228,7 +2290,7 @@ export function ProductGuidePrototype({
             ) : null}
             {teamProjects.length > 0 && activePage === "plan" ? <MilestoneBoard mode="plan" months={boardMonths} milestones={boardMilestones} cards={teamProjectCards} onOpenProject={openProject} /> : null}
             {teamProjects.length > 0 && activePage === "forecast" ? <MilestoneBoard mode="forecast" months={boardMonths} milestones={boardMilestones} cards={teamProjectCards} onOpenProject={openProject} /> : null}
-            {teamProjects.length > 0 && activePage === "week" ? <WeekGuidePage tasks={visibleGuideTasks} projects={teamProjects} onOpenTask={openTask} /> : null}
+            {teamProjects.length > 0 && activePage === "week" ? <WeekGuidePage user={currentUser} tasks={visibleGuideTasks} projects={teamProjects} onOpenTask={openTask} /> : null}
             {teamProjects.length > 0 && activePage === "detail" ? <ProjectDetailPage project={selectedProject} setActivePage={setActivePage} onOpenTask={openTask} /> : null}
           </div>
         </main>
@@ -2237,6 +2299,7 @@ export function ProductGuidePrototype({
   );
 }
 function WorkbenchPage({
+  drafts,
   refreshing,
   projects,
   guideTasks,
@@ -2256,6 +2319,7 @@ function WorkbenchPage({
   onReturnMessageHandled,
   setActivePage,
 }: {
+  drafts: ReturnType<typeof useTaskDrafts>;
   refreshing: boolean;
   projects: PrototypeProject[];
   guideTasks: GuideTask[];
@@ -2276,7 +2340,6 @@ function WorkbenchPage({
   setActivePage: (page: PageKey) => void;
 }) {
   const [selectedApprovalMessageId, setSelectedApprovalMessageId] = useState("");
-  const [operationDraft, setOperationDraft] = useState<TaskOperationDraft>(() => defaultTaskOperationDraft("", emptyTask));
   const allVisibleTasks = projects
     .flatMap((project) => project.tasks.filter(isQueueTask).map((task) => ({ project, task })))
     .sort((a, b) => a.task.no - b.task.no);
@@ -2290,6 +2353,16 @@ function WorkbenchPage({
   const [runningOperation, setRunningOperation] = useState("");
   const [lastOperation, setLastOperation] = useState<{ key: string; log: IntegrationLog } | null>(null);
   const taskKey = `${selectedProject.id}:${selectedTask.no}`;
+  const [showQueue, setShowQueue] = useState(false);
+  const [queueSearch, setQueueSearch] = useState("");
+  const queue = allVisibleTasks.filter(({ task, project }) =>
+    [task.name, "#" + task.no, project.name, project.code, task.owner]
+      .some(value => value?.toLowerCase().includes(queueSearch.trim().toLowerCase())));
+  const [sectionPick, setSectionPick] = useState<{ key: string; tab: string }>();
+  const tab = sectionPick?.key === taskKey ? sectionPick.tab
+    : selectedTask.status.includes("送审") ? "review"
+    : isBlockedStatus(selectedTask.status) || isPausedStatus(selectedTask.status) ? "hold"
+    : "progress";
   const integrationLog = lastOperation?.key === taskKey ? lastOperation.log : null;
   function setIntegrationLog(log: IntegrationLog) {
     setLastOperation({ key: taskKey, log });
@@ -2298,6 +2371,7 @@ function WorkbenchPage({
   const [styleListContext, setStyleListContext] = useState<StyleListContext | null>(null);
   const [styleDraftRows, setStyleDraftRows] = useState<StyleListDraftRow[]>(() => defaultStyleDraftRows(emptyProject));
   const [styleUploadingRowId, setStyleUploadingRowId] = useState("");
+  const [countNote, setCountNote] = useState("");
   const [styleUploadMessage, setStyleUploadMessage] = useState("");
   const [pendingStyleCompletion, setPendingStyleCompletion] = useState<TaskOperationOptions | null>(null);
   const [attachmentModalOpen, setAttachmentModalOpen] = useState(false);
@@ -2305,25 +2379,49 @@ function WorkbenchPage({
   const [attachmentUploading, setAttachmentUploading] = useState(false);
   const [attachmentMessage, setAttachmentMessage] = useState("");
   const [attachmentLinksText, setAttachmentLinksText] = useState("");
-  const [taskAttachments, setTaskAttachments] = useState<Record<string, TaskAttachmentDraft[]>>({});
+  const [notes, setNotes] = useState<TaskNotes>();
+  const [revision, reloadNotes] = useState(0);
   const [reviewRecordModalOpen, setReviewRecordModalOpen] = useState(false);
+  const [reviewDirty, setReviewDirty] = useState(false);
+  const unsaved = styleListOpen || (reviewRecordModalOpen && reviewDirty) || (attachmentModalOpen && !!attachmentLinksText.trim()) || attachmentUploading;
+  useEffect(() => {
+    if (!unsaved) return;
+    const warn = (event: BeforeUnloadEvent) => { event.preventDefault(); event.returnValue = true; };
+    window.addEventListener("beforeunload", warn);
+    return () => window.removeEventListener("beforeunload", warn);
+  }, [unsaved]);
+  const [recordBusy, setRecordBusy] = useState(false);
+  const [recordError, setRecordError] = useState("");
+  const [reply, setReply] = useState<GuideSubmission>();
   const [reviewRecordOperation, setReviewRecordOperation] = useState<TaskOperation | null>(null);
   const [reviewRecordDraft, setReviewRecordDraft] = useState(defaultTaskReviewRecordDraft());
-  const [taskReviewRecords, setTaskReviewRecords] = useState<Record<string, TaskReviewRecord[]>>({});
+  const projectId = selectedProject.id;
+  const taskNo = selectedTask.no;
+  useEffect(() => {
+    let active = true;
+    void requestTaskNotes(taskKey, projectId, taskNo).then((rows) => {
+      if (active) setNotes(rows);
+    }).catch((e) => {
+      if (active) setNotes({ key: taskKey, files: [], drafts: [], series: [], submissions: [], error: e.message });
+    });
+    return () => { active = false; };
+  }, [taskKey, projectId, taskNo, revision]);
+  const history = notes?.key === taskKey ? notes : undefined;
+  const latestReview = history?.submissions[0];
+  const waitingReply = latestReview && !history?.drafts.some((d) => d.reviewId === latestReview.id)
+    && ["送审中", "已送审"].includes(selectedTask.status);
+  async function writeEntry(body: Record<string, unknown>) {
+    await requestTaskNotes(taskKey, projectId, taskNo, body);
+    reloadNotes((v) => v + 1);
+  }
   const canManageOverride = canUseManagerOverride(currentUserRole);
-  const operationDraftKey = taskKey;
-  const activeDraft = operationDraft.taskKey === operationDraftKey ? operationDraft : defaultTaskOperationDraft(operationDraftKey, selectedTask);
+  const defaults = defaultTaskOperationDraft(taskKey, selectedTask);
+  const activeDraft = { ...defaults, ...drafts.edits[taskKey] };
   const activeStyleListProject = styleListContext?.project ?? selectedProject;
   const activeStyleListTask = styleListContext?.task ?? selectedTask;
   const activeStyleCompletion = styleListContext?.completionOptions ?? pendingStyleCompletion;
-  const selectedTaskAttachments = taskAttachments[taskAttachmentKey(selectedProject, selectedTask)] ?? [];
-  const selectedTaskReviewRecords = taskReviewRecords[taskAttachmentKey(selectedProject, selectedTask)] ?? [];
-
-  function updateOperationDraft(patch: Partial<Omit<TaskOperationDraft, "taskKey">>) {
-    setOperationDraft((current) => {
-      const base = current.taskKey === operationDraftKey ? current : defaultTaskOperationDraft(operationDraftKey, selectedTask);
-      return { ...base, ...patch };
-    });
+  function updateOperationDraft(patch: InputPatch) {
+    drafts.update(taskKey, patch, defaults);
   }
 
   function openStyleListModal(completionOptions?: TaskOperationOptions, context?: Pick<StyleListContext, "project" | "task" | "returnMessage">) {
@@ -2331,6 +2429,7 @@ function WorkbenchPage({
     const targetTask = context?.task ?? selectedTask;
 
     setStyleDraftRows(defaultStyleDraftRows(targetProject));
+    setCountNote("");
     setStyleUploadMessage("");
     setStyleUploadingRowId("");
     setPendingStyleCompletion(completionOptions ?? null);
@@ -2362,9 +2461,12 @@ function WorkbenchPage({
     setAttachmentModalOpen(true);
   }
 
-  function openReviewRecordModal(operation: TaskOperation) {
+  function openReviewRecordModal(operation: TaskOperation, submission?: GuideSubmission) {
+    setReviewDirty(false);
+    setReply(submission);
+    setRecordError("");
     setReviewRecordOperation(operation);
-    setReviewRecordDraft(defaultTaskReviewRecordDraft());
+    setReviewRecordDraft(submission ? { ...defaultTaskReviewRecordDraft(), reviewTarget: submission.target, submittedAt: submission.date || todayDateOnly(), result: "需修改" } : defaultTaskReviewRecordDraft());
     setReviewRecordModalOpen(true);
   }
 
@@ -2424,10 +2526,9 @@ function WorkbenchPage({
     setAttachmentUploading(true);
     setAttachmentMessage("正在上传附件...");
     try {
-      const uploadedFiles = await uploadProductGuideFiles(files);
+      const uploadedFiles = await uploadProductGuideFiles(files, true);
       const attachmentRows = uploadedFiles.map((file) => taskAttachmentFromFile(file, attachmentOperation.label));
-      mergeTaskAttachments(selectedProject, selectedTask, attachmentRows);
-      setIntegrationLog(buildAttachmentIntegrationLog(selectedProject, selectedTask, attachmentOperation, attachmentRows));
+      await writeEntry({ kind: "files", files: attachmentRows });
       setAttachmentMessage(`已上传 ${uploadedFiles.length} 个附件。`);
     } catch (error) {
       setAttachmentMessage(error instanceof Error ? error.message : "附件上传失败。");
@@ -2436,7 +2537,7 @@ function WorkbenchPage({
     }
   }
 
-  function submitAttachmentLinks() {
+  async function submitAttachmentLinks() {
     if (!attachmentOperation) return;
 
     const links = parseUrlList(attachmentLinksText);
@@ -2453,21 +2554,17 @@ function WorkbenchPage({
       operationLabel: attachmentOperation.label,
       uploadedAt: todayDateOnly(),
     }));
-    mergeTaskAttachments(selectedProject, selectedTask, attachmentRows);
-    setIntegrationLog(buildAttachmentIntegrationLog(selectedProject, selectedTask, attachmentOperation, attachmentRows));
-    setAttachmentLinksText("");
-    setAttachmentMessage(`已记录 ${attachmentRows.length} 条附件链接。`);
+    setAttachmentUploading(true);
+    try {
+      await writeEntry({ kind: "files", files: attachmentRows });
+      setAttachmentLinksText("");
+      setAttachmentMessage(`已关联 ${attachmentRows.length} 条附件链接。`);
+    } catch (e) {
+      setAttachmentMessage(e instanceof Error ? e.message : "附件关联失败，请核对。");
+    } finally { setAttachmentUploading(false); }
   }
 
-  function mergeTaskAttachments(project: PrototypeProject, task: PrototypeTask, attachments: TaskAttachmentDraft[]) {
-    const key = taskAttachmentKey(project, task);
-    setTaskAttachments((current) => ({
-      ...current,
-      [key]: [...(current[key] ?? []), ...attachments],
-    }));
-  }
-
-  function submitReviewRecord() {
+  async function submitReviewRecord() {
     if (!reviewRecordOperation) return;
     if (!reviewRecordDraft.reviewTarget.trim()) return;
     if (!reviewRecordDraft.submittedAt) return;
@@ -2483,13 +2580,14 @@ function WorkbenchPage({
       attachmentUrls: parseUrlList(reviewRecordDraft.attachmentUrlsText),
       recordedAt: todayDateOnly(),
     };
-    const key = taskAttachmentKey(selectedProject, selectedTask);
-    setTaskReviewRecords((current) => ({
-      ...current,
-      [key]: [...(current[key] ?? []), record],
-    }));
-    setIntegrationLog(buildReviewRecordIntegrationLog(selectedProject, selectedTask, record));
-    setReviewRecordModalOpen(false);
+    setRecordBusy(true);
+    setRecordError("");
+    try {
+      await writeEntry({ kind: reply ? "feedback" : "draft", note: record, reviewId: reply?.id });
+      setReviewRecordModalOpen(false);
+    } catch (e) {
+      setRecordError(e instanceof Error ? e.message : "保存失败，请核对。");
+    } finally { setRecordBusy(false); }
   }
 
   async function submitStyleList() {
@@ -2501,7 +2599,7 @@ function WorkbenchPage({
     try {
       const requests: IntegrationRequest[] = [
         {
-          ...styleSubmissionRequest(activeStyleListProject, currentUserId, currentUserName, styleDraftRows),
+          ...styleSubmissionRequest(activeStyleListProject, currentUserId, currentUserName, styleDraftRows, countNote, styleListContext?.returnMessage?.id),
           haltOnFailure: shouldCompleteTaskAfterStyleSubmit,
         },
       ];
@@ -2516,6 +2614,9 @@ function WorkbenchPage({
       const log = await executeIntegrationRequests(label, requests);
       setIntegrationLog(log);
       onTaskFactLog(log);
+      if (activeStyleCompletion && log.exchanges.some(e => e.ok && e.path.includes("task-fact-events"))) {
+        drafts.clear(activeStyleListProject.id + ":" + activeStyleListTask.no, ["actualStartDate","actualFinishDate","note","overrideReason"]);
+      }
       const styleSubmissionExchange = log.exchanges.find((exchange) => exchange.path.includes("/api/modeling/style-submissions"));
       if (styleSubmissionExchange?.ok) {
         onModelingStylesSubmitted(styleSummariesFromSubmissionResponse(activeStyleListProject, styleDraftRows, styleSubmissionExchange.response));
@@ -2570,6 +2671,9 @@ function WorkbenchPage({
     try {
       const requests = buildOperationRequests(selectedProject, selectedTask, operation, currentUserId, currentUserName, operationOptions);
       const log = await executeIntegrationRequests(operation.label, requests);
+      if (log.exchanges[0]?.ok) {
+        drafts.clear(taskKey, operation.label === "开始" ? ["actualStartDate", "note"] : ["actualStartDate","actualFinishDate","note"]);
+      }
       setIntegrationLog(log);
       onTaskFactLog(log);
     } finally {
@@ -2585,8 +2689,18 @@ function WorkbenchPage({
     setRunningOperation(label);
     try {
       const log = await executeIntegrationRequests(label, [
-        buildQuickTaskFactRequest(selectedProject, selectedTask, action, currentUserId, currentUserName, activeDraft),
+        buildQuickTaskFactRequest(selectedProject, selectedTask, action, currentUserId, currentUserName, {
+          ...activeDraft, previousReview: latestReview?.id,
+        }),
       ]);
+      if (log.exchanges.some((e) => e.ok)) {
+        reloadNotes((v) => v + 1);
+        const submitted: Array<keyof InputPatch> = ["note"];
+        if (["expected-finish","block","unblock","submit-review"].includes(action)) submitted.push("expectedFinishDate");
+        if (action === "block") submitted.push("blockReason");
+        if (action === "submit-review") submitted.push("materials", "submittedAt", "feedbackDue", "reviewTarget");
+        drafts.clear(taskKey, submitted);
+      }
       setIntegrationLog(log);
       onTaskFactLog(log);
     } finally {
@@ -2628,6 +2742,8 @@ function WorkbenchPage({
     try {
       const requests = buildOperationRequests(selectedProject, selectedTask, operation, currentUserId, currentUserName, operationOptions);
       const log = await executeIntegrationRequests(label, requests);
+      if (log.exchanges[0]?.ok) drafts.clear(taskKey, action === "start"
+        ? ["actualStartDate","note","overrideReason"] : ["actualStartDate","actualFinishDate","note","overrideReason"]);
       setIntegrationLog(log);
       onTaskFactLog(log);
     } finally {
@@ -2635,17 +2751,30 @@ function WorkbenchPage({
     }
   }
 
+  function focusReviewForm() {
+    const input = document.getElementById("guide-review-target");
+    input?.focus({ preventScroll: true });
+    input?.scrollIntoView({ block: "center" });
+  }
+
+  const records = tab === "review" && (
+    <RecordHistory history={history} onUse={(row) => {
+      updateOperationDraft({ reviewTarget: row.reviewTarget, submittedAt: row.submittedAt,
+        note: row.feedbackContent, materials: row.attachmentUrls, feedbackDue: row.expectedFeedbackDate });
+      focusReviewForm();
+    }} onReply={canManageOverride && waitingReply ? (row) =>
+      openReviewRecordModal({ label: "登记本版反馈", kind: "review", helper: "" }, row) : undefined} />
+  );
+
   return (
     <div className="grid gap-3">
       <section className="flex flex-wrap items-center justify-between gap-3 rounded-lg border border-slate-200 bg-white p-3">
-        <div>
-          <h2 className="text-base font-semibold">工作台</h2>
-        </div>
-        <div className="inline-grid grid-cols-3 rounded-lg border border-slate-200 bg-slate-50 p-1">
+        <button type="button" className="text-sm font-semibold text-teal-800" onClick={() => { setActivePage("personal"); window.scrollTo(0,0); }}>← 返回我的工作</button>
+        <div className="task-tabs inline-grid grid-cols-3 rounded-lg border border-slate-200 bg-slate-50 p-1">
           <button
             type="button"
             onClick={() => setWorkbenchPage("task")}
-            className={clsx("inline-flex h-8 items-center justify-center gap-1.5 rounded-md px-3 text-sm font-semibold", workbenchPage === "task" ? "bg-white text-rose-700 shadow-sm" : "text-slate-600")}
+            className={clsx("inline-flex h-8 items-center justify-center gap-1.5 rounded-md px-3 text-sm font-semibold", workbenchPage === "task" ? "bg-white text-teal-800 shadow-sm" : "text-slate-600")}
           >
             <ListChecks size={15} />
             任务处理
@@ -2653,7 +2782,7 @@ function WorkbenchPage({
           <button
             type="button"
             onClick={() => setWorkbenchPage("messages")}
-            className={clsx("inline-flex h-8 items-center justify-center gap-1.5 rounded-md px-3 text-sm font-semibold", workbenchPage === "messages" ? "bg-white text-rose-700 shadow-sm" : "text-slate-600")}
+            className={clsx("inline-flex h-8 items-center justify-center gap-1.5 rounded-md px-3 text-sm font-semibold", workbenchPage === "messages" ? "bg-white text-teal-800 shadow-sm" : "text-slate-600")}
           >
             <Bell size={15} />
             消息提醒
@@ -2662,7 +2791,7 @@ function WorkbenchPage({
           <button
             type="button"
             onClick={() => setWorkbenchPage("approval")}
-            className={clsx("inline-flex h-8 items-center justify-center gap-1.5 rounded-md px-3 text-sm font-semibold", workbenchPage === "approval" ? "bg-white text-rose-700 shadow-sm" : "text-slate-600")}
+            className={clsx("inline-flex h-8 items-center justify-center gap-1.5 rounded-md px-3 text-sm font-semibold", workbenchPage === "approval" ? "bg-white text-teal-800 shadow-sm" : "text-slate-600")}
           >
             <FileText size={15} />
             审批中心
@@ -2694,40 +2823,44 @@ function WorkbenchPage({
         />
       ) : (
         <>
-      <section className="grid grid-cols-[320px_minmax(0,1fr)] gap-3 max-xl:grid-cols-1">
+      <button type="button" className="queue-switch action-quiet" aria-expanded={showQueue}
+        onClick={() => setShowQueue((v) => !v)}>{showQueue ? "收起任务队列" : "切换任务 · " + allVisibleTasks.length + " 项"}</button>
+      <section className={clsx("task-split", showQueue && "open")}>
         <div className="rounded-lg border border-slate-200 bg-white p-3">
           <div className="flex items-center justify-between gap-2">
             <div>
               <h2 className="text-base font-semibold">任务队列</h2>
-              <div className="mt-1 text-xs text-slate-500">来源：项目排期任务清单</div>
+              <div className="mt-1 text-xs text-slate-500">{allVisibleTasks.length} 项未完成</div>
             </div>
-            <button type="button" onClick={() => setActivePage("week")} className="text-xs font-semibold text-rose-700">
+            <button type="button" onClick={() => setActivePage("week")} className="text-xs font-semibold text-teal-800">
               本周指引
             </button>
           </div>
-          <div className="mt-3 grid max-h-[520px] gap-2 overflow-auto pr-1 max-xl:max-h-48">
-            {allVisibleTasks.length === 0 ? (
+          <input className="mt-3 h-10 w-full rounded-lg border border-slate-200 px-3 text-sm" type="search"
+            placeholder="项目、任务或负责人" aria-label="搜索任务队列" value={queueSearch} onChange={(e) => setQueueSearch(e.target.value)}/>
+          <div className="mt-3 grid gap-2 overflow-auto pr-1">
+            {queue.length === 0 ? (
               <div className="rounded-lg border border-dashed border-slate-200 px-3 py-8 text-center text-sm text-slate-400">
-                当前项目组没有未完成任务
+                {queueSearch ? "未找到匹配的任务" : "当前项目组没有未完成任务"}
               </div>
             ) : null}
-            {allVisibleTasks.map(({ project, task }) => (
+            {queue.map(({ project, task }) => (
               <button
                 key={`${project.id}-${task.no}`}
                 type="button"
-                onClick={() => onOpenTask(project.id, task.no)}
+                onClick={() => { setShowQueue(false); onOpenTask(project.id, task.no); }}
                 className={clsx(
                   "rounded-lg border px-3 py-2 text-left transition hover:bg-slate-50",
-                  selectedProject.id === project.id && selectedTask.no === task.no ? "border-rose-200 bg-rose-50" : "border-slate-200 bg-white",
+                  selectedProject.id === project.id && selectedTask.no === task.no ? "border-teal-600 bg-teal-50" : "border-slate-200 bg-white",
                 )}
               >
                 <div className="flex items-center justify-between gap-2">
-                  <span className="truncate text-sm font-semibold">#{task.no} {task.name}</span>
+                  <span className="text-sm font-semibold">#{task.no} {task.name}</span>
                   <StatusPill status={task.status} risk={task.risk} />
                 </div>
                 <div className="mt-1 truncate text-xs text-slate-500">{project.name}</div>
                 <div className="mt-2 grid grid-cols-2 gap-2 text-xs">
-                  <InfoPair label="DDL" value={task.ddl} />
+                  <InfoPair label="排期预计" value={task.ddl} />
                   <InfoPair label="延期线" value={task.delayLine} strong={task.risk === "risk" || task.risk === "delay"} />
                 </div>
               </button>
@@ -2735,57 +2868,87 @@ function WorkbenchPage({
           </div>
         </div>
 
-        <div className="grid gap-3">
-          <section className="rounded-lg border border-slate-200 bg-white p-4">
+        <div className="grid min-w-0 gap-3">
+          <section id="active-task" tabIndex={-1} className="sheet scroll-mt-16 p-4 outline-none">
             <div className="flex flex-wrap items-start justify-between gap-3">
               <div>
-                <div className="text-xs font-semibold text-rose-700">{selectedProject.code} / {selectedProject.name}</div>
+                <div className="text-xs font-semibold text-teal-800">{selectedProject.code} / {selectedProject.name}</div>
                 <h2 className="mt-1 text-xl font-semibold">#{selectedTask.no} {selectedTask.name}</h2>
               </div>
               <button type="button" onClick={() => onOpenProject(selectedProject.id)} className="h-9 rounded-lg border border-slate-200 bg-white px-3 text-sm font-semibold text-slate-700 hover:bg-slate-50">
                 查看项目明细
               </button>
             </div>
-            <div className="mt-4 grid grid-cols-4 gap-2 max-md:grid-cols-2">
-              <Metric label="里程碑" value={selectedTask.milestone} />
-              <Metric label="负责人" value={selectedTask.owner} />
-              <Metric label="当前状态" value={selectedTask.status} />
-              <Metric label="DDL" value={selectedTask.ddl} />
-              <Metric label="延期线" value={selectedTask.delayLine} />
-              <Metric label="预计完成" value={selectedTask.expectedFinish} />
-              <Metric label="实际开始" value={selectedTask.actualStart ?? "-"} />
+            <div className="task-summary">
+              <InfoPair label="负责人" value={selectedTask.owner} />
+              <InfoPair label="当前状态" value={selectedTask.status} strong />
+              <InfoPair label="排期预计完成" value={selectedTask.ddl} />
+              <InfoPair label="登记预计完成" value={selectedTask.recordedExpected || "未登记"} />
             </div>
-            <div className="mt-3 rounded-lg border border-amber-200 bg-amber-50 px-3 py-2 text-sm text-amber-950">{selectedTask.reason}</div>
+            <FollowButton target={{ projectId: selectedProject.id, taskNo: selectedTask.no,
+              label: selectedProject.name + " · #" + selectedTask.no + " " + selectedTask.name,
+              finished: !!selectedTask.actualFinish || /取消|停用/.test(selectedTask.status) }}/>
+            <details key={taskKey} className="my-2 text-sm text-slate-600">
+              <summary className="py-1 font-medium">排期与实际日期 · {selectedTask.milestone}</summary>
+              <div className="mt-1 flex flex-wrap gap-x-5 gap-y-1">
+                <span>计划完成　{selectedTask.plannedFinish}</span>
+                <span>延期线　{selectedTask.delayLine}</span>
+                <span>实际开始　{selectedTask.actualStart || "—"}</span>
+                <span>实际完成　{selectedTask.actualFinish || "—"}</span>
+              </div>
+            </details>
+            {selectedTask.reason && selectedTask.reason !== "-" && <p className="text-sm text-amber-800">
+              排期提示 · {selectedTask.reason}{selectedTask.delayLine && selectedTask.delayLine !== "-" ? "　延期线 " + selectedTask.delayLine : ""}
+            </p>}
             {selectedTask.missingPredecessors.length > 0 ? (
               <div className="mt-2 rounded-lg border border-rose-200 bg-rose-50 px-3 py-2 text-sm text-rose-950">
-                前置未完成：{selectedTask.missingPredecessors.join("、")}。普通开始 / 完成已禁用，管理层可补录事实。
+                前置未完成，普通开始和完成已禁用。
+                <Dependencies project={selectedProject} task={selectedTask} open={onOpenTask} />
               </div>
             ) : (
-              <div className="mt-2 rounded-lg border border-emerald-200 bg-emerald-50 px-3 py-2 text-sm text-emerald-950">
-                前置任务已满足，可以按当前任务状态处理。
+              <div className="mt-1 text-sm text-teal-800">
+                ✓ 前置任务已满足
               </div>
             )}
           </section>
 
           <fieldset className="min-w-0" disabled={refreshing || Boolean(runningOperation)} aria-busy={refreshing || Boolean(runningOperation)}>
             <div className="rounded-lg border border-slate-200 bg-white p-4">
-              <div className="flex flex-wrap items-center justify-between gap-2">
-                <div>
-                  <h3 className="text-base font-semibold">任务操作</h3>
-                </div>
+              <div className={clsx("task-sections", !canManageOverride && "member")} role="group" aria-label="任务操作">
+                {[
+                  ["progress","进度登记"], ["hold","阻塞与暂停"], ["review","附件与送审"],
+                  ...(canManageOverride ? [["manage","管理补录"]] : []),
+                ].map(([key,label]) => <button type="button" key={key} aria-pressed={tab === key}
+                  onClick={() => setSectionPick({key:taskKey, tab:key})}>{label}</button>)}
               </div>
+              {selectedTask.followUp && <p className="mb-2 break-all text-sm text-amber-800">当前跟进 · {selectedTask.followUp}</p>}
+              {selectedTask.inferredFinish && !selectedTask.actualFinish && <p className="text-sm text-amber-800">排期推断 {selectedTask.inferredFinish}，实际完成日期待核实。</p>}
               <OperationFeedback log={integrationLog} runningOperation={runningOperation} />
-              <div className="mt-3 grid grid-cols-2 gap-2 max-md:grid-cols-1">
-                <label className="grid gap-1 text-xs font-medium text-slate-600">
-                  实际开始（开始为空默认今天，补录可选）
+              {tab === "review" && latestReview && (
+                <div className="review-summary">
+                  <div className="flex flex-wrap items-center justify-between gap-2">
+                    <span className="text-sm font-semibold">{waitingReply ? "正在等待反馈" : "已有送审记录"}</span>
+                    <button type="button" className="action-quiet" onClick={focusReviewForm}>跳到送审表单 ↓</button>
+                  </div>
+                  {records}
+                  <h4 className="mt-5 border-t border-slate-200 pt-4 font-semibold">送审表单</h4>
+                </div>
+              )}
+              {tab === "progress" && history && history.series.length > 0 &&
+                <section className="my-3 grid gap-2 text-sm"><StyleHistory series={history.series}/></section>}
+              {drafts.edits[taskKey] && <button type="button" className="my-1 py-2 text-sm font-medium text-teal-800"
+                onClick={() => { if (window.confirm("放弃该任务所有尚未提交的输入？")) drafts.clear(taskKey); }}>清除本任务未提交的输入</button>}
+              <div className="task-fields">
+                {(tab === "progress" || tab === "manage") && (<label className="grid gap-1 text-xs font-medium text-slate-600">
+                  实际开始（留空默认今天）
                   <input
                     type="date"
                     value={activeDraft.actualStartDate}
                     onChange={(event) => updateOperationDraft({ actualStartDate: event.target.value })}
                     className="h-9 rounded-lg border border-slate-200 bg-white px-2 text-sm text-slate-800 outline-none focus:border-rose-300 focus:ring-2 focus:ring-rose-100"
                   />
-                </label>
-                <label className="grid gap-1 text-xs font-medium text-slate-600">
+                </label>)}
+                {(tab === "progress" || tab === "manage") && (<label className="grid gap-1 text-xs font-medium text-slate-600">
                   实际完成
                   <input
                     type="date"
@@ -2793,8 +2956,33 @@ function WorkbenchPage({
                     onChange={(event) => updateOperationDraft({ actualFinishDate: event.target.value })}
                     className="h-9 rounded-lg border border-slate-200 bg-white px-2 text-sm text-slate-800 outline-none focus:border-rose-300 focus:ring-2 focus:ring-rose-100"
                   />
-                </label>
-                <label className="grid gap-1 text-xs font-medium text-slate-600">
+                </label>)}
+                {(tab === "review") && (<label className="grid gap-1 text-xs font-medium text-slate-600">
+                  送审对象
+                  <input
+                    type="text"
+                    id="guide-review-target"
+                    value={activeDraft.reviewTarget}
+                    onChange={(event) => updateOperationDraft({ reviewTarget: event.target.value })}
+                    placeholder="版权方 / 内部审核"
+                    className="h-9 rounded-lg border border-slate-200 bg-white px-2 text-sm text-slate-800 outline-none focus:border-rose-300 focus:ring-2 focus:ring-rose-100"
+                  />
+                </label>)}
+                {(tab === "review") && (<label className="grid gap-1 text-xs font-medium text-slate-600">
+                  送审日期
+                  <input
+                    type="date"
+                    value={activeDraft.submittedAt}
+                    onChange={(event) => updateOperationDraft({ submittedAt: event.target.value })}
+                    className="h-9 rounded-lg border border-slate-200 bg-white px-2 text-sm text-slate-800 outline-none focus:border-rose-300 focus:ring-2 focus:ring-rose-100"
+                  />
+                </label>)}
+                {(tab === "review") && (<label className="grid gap-1 text-xs font-medium text-slate-600">
+                  预计反馈日期
+                  <input type="date" value={activeDraft.feedbackDue || ""} onChange={(e) => updateOperationDraft({ feedbackDue: e.target.value })}
+                    className="h-9 rounded-lg border border-slate-200 bg-white px-2 text-sm text-slate-800" />
+                </label>)}
+                {(tab === "progress" || tab === "review") && (<label className="grid gap-1 text-xs font-medium text-slate-600">
                   预计完成
                   <input
                     type="date"
@@ -2802,20 +2990,8 @@ function WorkbenchPage({
                     onChange={(event) => updateOperationDraft({ expectedFinishDate: event.target.value })}
                     className="h-9 rounded-lg border border-slate-200 bg-white px-2 text-sm text-slate-800 outline-none focus:border-rose-300 focus:ring-2 focus:ring-rose-100"
                   />
-                </label>
-                <label className="grid gap-1 text-xs font-medium text-slate-600">
-                  备注
-                  <input
-                    type="text"
-                    value={activeDraft.note}
-                    onChange={(event) => updateOperationDraft({ note: event.target.value })}
-                    placeholder="可填写补录依据、附件说明或当前处理说明"
-                    className="h-9 rounded-lg border border-slate-200 bg-white px-2 text-sm text-slate-800 outline-none focus:border-rose-300 focus:ring-2 focus:ring-rose-100"
-                  />
-                </label>
-              </div>
-              <div className="mt-2 grid grid-cols-[minmax(0,1fr)_180px_160px] gap-2 max-lg:grid-cols-1">
-                <label className="grid gap-1 text-xs font-medium text-slate-600">
+                </label>)}
+                {(tab === "hold") && (<label className="grid gap-1 text-xs font-medium text-slate-600">
                   阻塞原因
                   <input
                     type="text"
@@ -2824,29 +3000,22 @@ function WorkbenchPage({
                     placeholder="例如：版权方反馈未回 / 资料缺失 / 工厂确认中"
                     className="h-9 rounded-lg border border-slate-200 bg-white px-2 text-sm text-slate-800 outline-none focus:border-rose-300 focus:ring-2 focus:ring-rose-100"
                   />
-                </label>
+                </label>)}
                 <label className="grid gap-1 text-xs font-medium text-slate-600">
-                  送审日期
-                  <input
-                    type="date"
-                    value={activeDraft.submittedAt}
-                    onChange={(event) => updateOperationDraft({ submittedAt: event.target.value })}
-                    className="h-9 rounded-lg border border-slate-200 bg-white px-2 text-sm text-slate-800 outline-none focus:border-rose-300 focus:ring-2 focus:ring-rose-100"
-                  />
-                </label>
-                <label className="grid gap-1 text-xs font-medium text-slate-600">
-                  送审对象
+                  备注
                   <input
                     type="text"
-                    value={activeDraft.reviewTarget}
-                    onChange={(event) => updateOperationDraft({ reviewTarget: event.target.value })}
-                    placeholder="版权方 / 内部审核"
+                    value={activeDraft.note}
+                    onChange={(event) => updateOperationDraft({ note: event.target.value })}
+                    placeholder="进度说明、暂停原因或补录依据"
                     className="h-9 rounded-lg border border-slate-200 bg-white px-2 text-sm text-slate-800 outline-none focus:border-rose-300 focus:ring-2 focus:ring-rose-100"
                   />
                 </label>
               </div>
-              <div className="mt-3 grid grid-cols-3 gap-2 max-lg:grid-cols-2 max-md:grid-cols-1">
+              <div className="task-commands">
                 {taskOperations.map((operation) => {
+                  const group = ["upload","review"].includes(operation.kind) ? "review" : "progress";
+                  if (tab !== group) return null;
                   const availability = operationAvailability(selectedProject, selectedTask, operation);
                   const missingDate = operation.label === "完成" && !activeDraft.actualFinishDate;
                   const disabled = Boolean(runningOperation) || !availability.canRun || missingDate;
@@ -2870,17 +3039,25 @@ function WorkbenchPage({
                   );
                 })}
               </div>
-              <div className="mt-3 rounded-lg border border-slate-200 bg-white p-3">
-                <div className="flex flex-wrap items-center justify-between gap-2">
-                  <div>
-                    <h4 className="text-sm font-semibold">进度事实补充</h4>
-                    <div className="mt-1 text-xs text-slate-500">这些动作会写入项目排期任务事实，并自动触发正式重算。</div>
-                  </div>
-                  <span className="rounded-full bg-emerald-100 px-2 py-1 text-xs font-semibold text-emerald-800">普通成员可用</span>
-                </div>
-                <div className="mt-3 grid grid-cols-3 gap-2 max-lg:grid-cols-2 max-md:grid-cols-1">
-                  {(["expected-finish", "block", "unblock", "submit-review", "note"] as const).map((action) => {
-                    const disabledReason = quickTaskActionDisabledReason(action, activeDraft, selectedProject, selectedTask);
+              {tab === "review" && history && (history.files.length > 0 || !!activeDraft.materials?.length) && <fieldset className="my-2 grid gap-1 text-sm">
+                      <legend className="font-medium">本版送审材料 · 已选 {activeDraft.materials?.length ?? 0} 件</legend>
+                      {[...new Set([...history.files.map((f) => f.url), ...(activeDraft.materials ?? [])])].map((url) => (
+                        <label key={url} className="flex min-h-8 items-center gap-2 break-all">
+                          <input type="checkbox" checked={activeDraft.materials?.includes(url) ?? false}
+                            onChange={(e) => updateOperationDraft({ materials: e.target.checked
+                              ? [...(activeDraft.materials ?? []), url] : activeDraft.materials?.filter((u) => u !== url) })}/>
+                          {history.files.find((f) => f.url === url)?.name || url}
+                        </label>))}
+                    </fieldset>}
+              <div className="task-commands">
+                  {(["expected-finish", "block", "unblock", "pause", "resume", "submit-review", "note"] as const).map((action) => {
+                    const group = action === "submit-review" ? "review" : (action === "expected-finish" || action === "note") ? "progress" : "hold";
+                    if (tab !== group) return null;
+                    if (action === "unblock" && !isBlockedStatus(selectedTask.status)) return null;
+                    if ((action === "pause" && isPausedStatus(selectedTask.status)) || (action === "resume" && !isPausedStatus(selectedTask.status))) return null;
+                    const disabledReason = action === "submit-review" && (!history || history.error || waitingReply)
+                      ? waitingReply ? "已有送审版本等待反馈。" : "请先核对送审记录。"
+                      : quickTaskActionDisabledReason(action, activeDraft, selectedProject, selectedTask);
                     const label = quickTaskActionLabel(action);
                     const disabled = Boolean(runningOperation) || Boolean(disabledReason);
 
@@ -2897,8 +3074,8 @@ function WorkbenchPage({
                       </button>
                     );
                   })}
-                </div>
               </div>
+              {tab === "manage" && canManageOverride && (
               <div className="mt-3 rounded-lg border border-slate-200 bg-slate-50 p-3">
                 <div className="flex flex-wrap items-center justify-between gap-2">
                   <div>
@@ -2944,23 +3121,19 @@ function WorkbenchPage({
                         className="min-h-10 rounded-lg border border-amber-200 bg-white px-3 py-2 text-left text-sm font-semibold text-amber-900 transition hover:bg-amber-50 disabled:cursor-not-allowed disabled:opacity-60"
                       >
                         <div>{label}</div>
-                        <div className="mt-1 text-xs font-normal text-amber-800">{runningOperation === label ? "正在提交强制处理..." : disabledReason || "发送带 override 的任务事实事件。"}</div>
+                        <div className="mt-1 text-xs font-normal text-amber-800">{runningOperation === label ? "正在提交强制处理..." : disabledReason || "将记录补录原因并重新计算排期。"}</div>
                       </button>
                     );
                   })}
                 </div>
               </div>
-              <TaskAttachmentList attachments={selectedTaskAttachments} />
-              <TaskReviewRecordList records={selectedTaskReviewRecords} />
-              <div className="mt-4 grid gap-2 rounded-lg border border-slate-100 bg-slate-50 p-3 text-sm">
-                <InfoPair label="操作写回" value="项目排期任务事实事件" strong />
-                <InfoPair label="建模联动" value={modelingStartText} />
-                <InfoPair label="人工填写" value="实际完成日期、预计完成日期、阻塞原因、备注、附件" />
-              </div>
+              )}
+              {!latestReview && records}
+              {tab === "progress" && [7,10].includes(selectedTask.no) && <p className="mt-3 text-sm text-slate-600">{modelingStartText}</p>}
             </div>
 
           </fieldset>
-          {integrationLog && !integrationLog.exchanges.every((exchange) => exchange.path.startsWith("product-guide-local:")) && (
+          {integrationLog && (
             <details className="min-w-0 text-sm text-slate-500">
               <summary className="cursor-pointer py-2">查看提交详情</summary>
               <IntegrationLogPanel log={integrationLog} runningOperation={runningOperation} />
@@ -2980,12 +3153,14 @@ function WorkbenchPage({
         open={styleListOpen}
         project={activeStyleListProject}
         rows={styleDraftRows}
+        countNote={countNote} onCountNote={setCountNote}
         running={runningOperation === "提交建模款式清单" || runningOperation === "提交款式清单并完成任务"}
         completeTaskAfterSubmit={Boolean(activeStyleCompletion)}
         returnMessage={styleListContext?.returnMessage}
         uploadingRowId={styleUploadingRowId}
         uploadMessage={styleUploadMessage}
         onClose={() => {
+          if (runningOperation || !window.confirm("未提交的款式修改将丢失，确定关闭？")) return;
           setStyleListOpen(false);
           setPendingStyleCompletion(null);
           setStyleListContext(null);
@@ -3009,17 +3184,22 @@ function WorkbenchPage({
         onLinksTextChange={setAttachmentLinksText}
         onUploadFiles={(files) => void uploadTaskAttachments(files)}
         onSubmitLinks={submitAttachmentLinks}
-        onClose={() => setAttachmentModalOpen(false)}
+        onClose={() => {
+          if (!attachmentUploading && (!attachmentLinksText.trim() || window.confirm("尚有未关联的链接，确定关闭？"))) setAttachmentModalOpen(false);
+        }}
       />
       <TaskReviewRecordModal
         open={reviewRecordModalOpen}
         project={selectedProject}
         task={selectedTask}
         operation={reviewRecordOperation}
+        feedback={!!reply} error={recordError} busy={recordBusy}
         draft={reviewRecordDraft}
-        onDraftChange={(patch) => setReviewRecordDraft((current) => ({ ...current, ...patch }))}
+        onDraftChange={(patch) => { setReviewDirty(true); setReviewRecordDraft((current) => ({ ...current, ...patch })); }}
         onSubmit={submitReviewRecord}
-        onClose={() => setReviewRecordModalOpen(false)}
+        onClose={() => {
+          if (!recordBusy && (!reviewDirty || window.confirm("尚有未保存的审核内容，确定关闭？"))) setReviewRecordModalOpen(false);
+        }}
       />
     </div>
   );
@@ -3036,7 +3216,7 @@ function TaskAttachmentList({ attachments }: { attachments: TaskAttachmentDraft[
 
   return (
     <div className="mt-3 rounded-lg border border-slate-200 bg-white p-3">
-      <div className="text-sm font-semibold">任务附件（关联仅在本页暂存）</div>
+      <div className="text-sm font-semibold">任务附件 · 团队共享</div>
       <div className="mt-2 grid gap-2">
         {attachments.map((attachment) => (
           <a
@@ -3095,7 +3275,7 @@ function TaskAttachmentModal({
           <div>
             <div className="text-xs font-semibold text-rose-700">{project.code} / #{task.no} {task.name}</div>
             <h2 className="mt-1 text-xl font-semibold">{operation.label}</h2>
-            <div className="mt-1 text-sm text-amber-800">上传的文件保留在服务器，附件与任务的关联仅在本页暂存，离开工作台或刷新后会丢失。</div>
+            <div className="mt-1 text-sm text-amber-800">上传完成后会绑定当前任务。仅在提示关联成功后关闭窗口。</div>
           </div>
           <button type="button" aria-label="关闭附件窗口" onClick={onClose} className="shrink-0 rounded-lg p-2 text-slate-500 hover:bg-slate-100">
             <X size={18} />
@@ -3161,37 +3341,51 @@ function TaskAttachmentModal({
   );
 }
 
-function TaskReviewRecordList({ records }: { records: TaskReviewRecord[] }) {
-  if (records.length === 0) {
-    return (
-      <div className="mt-3 rounded-lg border border-dashed border-slate-200 bg-white px-3 py-3 text-sm text-slate-400">
-        当前任务没有本页暂存的审核草稿。
-      </div>
-    );
-  }
+function StyleHistory({ series }: { series: SubmittedList[] }) {
+  return series.map((s) => <details key={s.id} className="rounded-lg border border-slate-200 p-3">
+      <summary className="cursor-pointer font-medium">建模款式清单 · 第 {s.version} 版 · {s.author} · {s.at}</summary>
+      <p className="my-1">计划 {s.plan ?? "未填"} 款 · 提交 {s.styles.length} 款 · 必做 {s.required} 款</p>
+      {s.countNote && <p className="break-all text-amber-900">{s.countNote}</p>}
+      {s.styles.map((style) => <p key={style.styleSequence}>{style.styleSequence} · {style.styleName} · {style.isRequired ? "必做" : "非必做"}</p>)}
+    </details>);
+}
 
-  return (
-    <div className="mt-3 rounded-lg border border-slate-200 bg-white p-3">
-      <div className="text-sm font-semibold">审核 / 送审草稿（仅本页暂存，未提交）</div>
-      <div className="mt-2 grid gap-2">
-        {records.map((record) => (
-          <div key={record.id} className="grid grid-cols-[112px_1fr_110px_110px] items-center gap-2 rounded-lg border border-slate-100 px-3 py-2 text-sm max-lg:grid-cols-2 max-md:grid-cols-1">
-            <span className="rounded-full bg-amber-100 px-2 py-1 text-center text-xs font-semibold text-amber-900">草稿 · {record.result}</span>
-            <div className="min-w-0">
-              <div className="truncate font-semibold text-slate-800">{record.operationLabel} / {record.reviewTarget}</div>
-              <div className="truncate text-xs text-slate-500">{record.feedbackContent || "未填写反馈内容"} / 附件 {record.attachmentUrls.length} 条</div>
-            </div>
-            <InfoPair label="提交日期" value={record.submittedAt} />
-            <InfoPair label="预计反馈" value={record.expectedFeedbackDate || "-"} />
-          </div>
-        ))}
-      </div>
-    </div>
-  );
+function RecordHistory({ history, onUse, onReply }: {
+  history?: TaskNotes;
+  onUse: (draft: TaskReviewRecord) => void;
+  onReply?: (submission: GuideSubmission) => void;
+}) {
+  if (!history || history.error) return <p role="status" className="mt-3 text-sm text-amber-800">{history?.error ?? "正在读取附件和记录…"}</p>;
+  return <section className="mt-3 grid min-w-0 gap-3 text-sm">
+    <StyleHistory series={history.series} />
+    <TaskAttachmentList attachments={history.files} />
+    <h4 className="font-semibold">送审与反馈 · {history.submissions.length} 版</h4>
+    {history.submissions.map((item, i) => {
+      const reply = history.drafts.find((d) => d.reviewId === item.id);
+      return <div key={item.id} className="rounded-lg border border-emerald-200 bg-emerald-50 p-3">
+        <div className="font-semibold text-emerald-900">第 {history.submissions.length - i} 版 · {item.target} · {item.date} · {item.operatorName}</div>
+        <p className="my-1 break-all">{item.note || "未填送审说明"}</p>
+        <p className="text-xs text-slate-600">预计完成 {item.due || "待补充"} · 预计反馈 {item.feedbackDue || "待补充"}</p>
+        {item.files.map((url, index) => <a className="mr-3 text-sky-800 underline" key={index} href={url} target="_blank" rel="noreferrer">送审附件 {index + 1}</a>)}
+        {reply ? <div className="mt-2 break-words border-t border-emerald-200 pt-2">反馈 · {reply.result} · {reply.author} · {reply.recordedAt}
+          <p className="break-all">{reply.feedbackContent}</p>
+          {reply.attachmentUrls.map((url, index) => <a key={index} className="mr-3 text-sky-800 underline" href={url} target="_blank" rel="noreferrer">反馈附件 {index+1}</a>)}
+        </div> : <div className="mt-2 flex flex-wrap items-center gap-2 text-xs">尚无反馈记录
+          {i === 0 && onReply && <button type="button" onClick={() => onReply(item)} className="min-h-9 rounded-md border border-emerald-700 bg-white px-3 font-semibold text-emerald-800">登记本版反馈</button>}</div>}
+      </div>;
+    })}
+    <h4 className="font-semibold">审核草稿 · 团队可见，未正式送审</h4>
+    {history.drafts.filter((d) => !d.reviewId).map((item) => <div key={item.id} className="rounded-lg border border-slate-200 p-3">
+      <div className="font-semibold">{item.reviewTarget} · {item.author} · {item.recordedAt}</div>
+      <p className="my-1 break-all">{item.feedbackContent || "未填说明"}</p>
+      <p className="text-xs text-slate-500">预计反馈 {item.expectedFeedbackDate || "待补充"} · 附件 {item.attachmentUrls.length} 条</p>
+      <button type="button" onClick={() => onUse(item)} className="mt-2 min-h-9 rounded-lg border bg-white px-3 font-semibold text-rose-700">带入送审表单</button>
+    </div>)}
+  </section>;
 }
 
 function TaskReviewRecordModal({
-  open,
+  feedback, error, busy, open,
   project,
   task,
   operation,
@@ -3204,6 +3398,9 @@ function TaskReviewRecordModal({
   project: PrototypeProject;
   task: PrototypeTask;
   operation: TaskOperation | null;
+  feedback: boolean;
+  busy: boolean;
+  error: string;
   draft: ReturnType<typeof defaultTaskReviewRecordDraft>;
   onDraftChange: (patch: Partial<ReturnType<typeof defaultTaskReviewRecordDraft>>) => void;
   onSubmit: () => void;
@@ -3211,7 +3408,7 @@ function TaskReviewRecordModal({
 }) {
   if (!open || !operation) return null;
 
-  const disabled = !draft.reviewTarget.trim() || !draft.submittedAt;
+  const disabled = busy || !draft.reviewTarget.trim() || !draft.submittedAt || (feedback && !draft.feedbackContent.trim());
 
   return (
     <div className="fixed inset-0 z-50 bg-slate-950/35 p-5 backdrop-blur-sm">
@@ -3220,7 +3417,7 @@ function TaskReviewRecordModal({
           <div>
             <div className="text-xs font-semibold text-amber-700">{project.code} / #{task.no} {task.name}</div>
             <h2 className="mt-1 text-xl font-semibold">{operation.label}</h2>
-            <div className="mt-1 text-sm text-amber-800">此处仅暂存草稿，离开工作台或刷新后会丢失。正式送审请使用任务操作中的“送审”。</div>
+            <div className="mt-1 text-sm text-amber-800">{feedback ? "反馈与当前送审版本关联，完成日期仍需单独登记。" : "草稿保存后团队可见。请带入表单核对，再点击正式送审。"}</div>
           </div>
           <button type="button" aria-label="关闭审核窗口" onClick={onClose} className="shrink-0 rounded-lg p-2 text-slate-500 hover:bg-slate-100">
             <X size={18} />
@@ -3232,6 +3429,7 @@ function TaskReviewRecordModal({
             <label className="grid gap-1 text-xs font-medium text-slate-600">
               审核 / 送审对象
               <input
+                disabled={feedback}
                 value={draft.reviewTarget}
                 onChange={(event) => onDraftChange({ reviewTarget: event.target.value })}
                 placeholder="例如：版权方、内部工程、工厂"
@@ -3241,11 +3439,12 @@ function TaskReviewRecordModal({
             <label className="grid gap-1 text-xs font-medium text-slate-600">
               当前结果
               <select
+                disabled={!feedback}
                 value={draft.result}
                 onChange={(event) => onDraftChange({ result: event.target.value })}
                 className="h-9 rounded-lg border border-slate-200 bg-white px-3 text-sm text-slate-800 outline-none focus:border-rose-300 focus:ring-2 focus:ring-rose-100"
               >
-                {["已送审", "等反馈", "通过", "不通过", "需修改"].map((result) => (
+                {(feedback ? ["通过", "不通过", "需修改"] : ["待送审"]).map((result) => (
                   <option key={result}>{result}</option>
                 ))}
               </select>
@@ -3254,6 +3453,7 @@ function TaskReviewRecordModal({
               提交日期
               <input
                 type="date"
+                disabled={feedback}
                 value={draft.submittedAt}
                 onChange={(event) => onDraftChange({ submittedAt: event.target.value })}
                 className="h-9 rounded-lg border border-slate-200 px-3 text-sm text-slate-800 outline-none focus:border-rose-300 focus:ring-2 focus:ring-rose-100"
@@ -3291,14 +3491,14 @@ function TaskReviewRecordModal({
           </label>
 
           <div className="flex flex-wrap items-center justify-between gap-2 rounded-lg border border-slate-100 bg-slate-50 p-3">
-            <div className="text-sm text-slate-600">记录后会显示在当前任务工作台；任务是否完成仍由“完成”按钮写入项目排期。</div>
+            <div className="text-sm text-slate-600">{error ? <span role="alert" className="text-rose-800">{error}</span> : "保留经办人和记录时间，保存后可跨设备查看。"}</div>
             <button
               type="button"
               onClick={onSubmit}
               disabled={disabled}
               className="h-9 rounded-lg border border-amber-200 bg-amber-50 px-4 text-sm font-semibold text-amber-900 hover:bg-amber-100 disabled:cursor-not-allowed disabled:opacity-60"
             >
-              暂存草稿
+              {busy ? "保存中…" : feedback ? "确认反馈" : "保存草稿"}
             </button>
           </div>
         </div>
@@ -3308,7 +3508,7 @@ function TaskReviewRecordModal({
 }
 
 function StyleListModal({
-  open,
+  open, countNote, onCountNote,
   project,
   rows,
   running,
@@ -3328,6 +3528,8 @@ function StyleListModal({
   open: boolean;
   project: PrototypeProject;
   rows: StyleListDraftRow[];
+  countNote: string;
+  onCountNote: (s: string) => void;
   running: boolean;
   completeTaskAfterSubmit: boolean;
   returnMessage?: ReturnMessage;
@@ -3388,6 +3590,12 @@ function StyleListModal({
           <div className="flex flex-wrap items-center justify-between gap-2">
             <div>
               <h3 className="text-base font-semibold">款式明细</h3>
+              <p className="mt-2 text-sm font-semibold">计划 {project.plannedStyles ?? "待补充"} 款 · 本次 {rows.length} 款 · 必做 {rows.filter((r) => r.isRequired).length} 款</p>
+              {(project.plannedStyles !== rows.length || rows.some((r) => !r.isRequired)) && <label className="mt-2 grid gap-1 text-sm text-amber-900">
+                请核对款数差异，可填写原因和确认人
+                <input className="min-h-10 rounded-md border border-amber-200 bg-amber-50 px-2" placeholder="如有复用件、免建模或分批交付，请说明"
+                  maxLength={500} value={countNote} onChange={(e) => onCountNote(e.target.value)} />
+              </label>}
               <div className="mt-1 text-xs text-slate-500">款式名称、第一款标记、过审日期和预计建模天数会提交给建模排期。</div>
             </div>
             <button type="button" onClick={onAddRow} className="inline-flex h-9 items-center gap-1.5 rounded-lg border border-slate-200 bg-white px-3 text-sm font-semibold text-slate-700 hover:bg-slate-50">
@@ -3583,18 +3791,17 @@ function OperationFeedback({ log, runningOperation }: { log: IntegrationLog | nu
 
   const ok = log?.exchanges.every((exchange) => exchange.ok);
   const hasSaved = log?.exchanges.some((exchange) => exchange.ok);
-  const draft = log?.exchanges.some((exchange) => exchange.path.startsWith("product-guide-local:"));
   const failedRun = log?.exchanges.some(({ response }) => isRecord(response.recalculation) && response.recalculation.status === "failed");
 
   return (
     <div
       className={clsx(
         "mt-3 rounded-lg border px-3 py-2 text-sm",
-        runningOperation ? "border-blue-200 bg-blue-50 text-blue-950" : draft || failedRun || (!ok && hasSaved) ? "border-amber-200 bg-amber-50 text-amber-950" : ok ? "border-emerald-200 bg-emerald-50 text-emerald-950" : "border-rose-200 bg-rose-50 text-rose-950",
+        runningOperation ? "border-blue-200 bg-blue-50 text-blue-950" : failedRun || (!ok && hasSaved) ? "border-amber-200 bg-amber-50 text-amber-950" : ok ? "border-emerald-200 bg-emerald-50 text-emerald-950" : "border-rose-200 bg-rose-50 text-rose-950",
       )}
       role="status"
     >
-      <div className="font-semibold">{runningOperation ? `正在提交：${runningOperation}` : draft ? "仅本页暂存" : failedRun ? "已保存，排期重算失败" : ok ? "提交成功" : hasSaved ? "部分提交成功" : "提交失败"}</div>
+      <div className="font-semibold">{runningOperation ? `正在提交：${runningOperation}` : failedRun ? "已保存，排期重算失败" : ok ? "提交成功" : hasSaved ? "部分提交成功" : "提交失败"}</div>
       <div className="mt-1 text-xs leading-relaxed opacity-85">
         {!runningOperation && log ? summarizeIntegrationLog(log) : ""}
       </div>
@@ -3664,7 +3871,11 @@ function MessageReminderPage({
   onOpenStyleList: (message: ReturnMessage) => void;
   onOpenApproval: (messageId: string) => void;
 }) {
-  const actionableMessages = messages.filter((message) => message.status !== "预留");
+  const [filter, setFilter] = useState("全部");
+  const [page, setPage] = useState(1);
+  const actionableMessages = messages.filter((message) => message.status !== "预留" && (filter === "全部" || message.status === filter));
+  const lastPage = Math.max(1, Math.ceil(actionableMessages.length / 20));
+  const current = Math.min(page, lastPage);
   const reservedMessages = messages.filter((message) => message.status === "预留");
 
   return (
@@ -3684,10 +3895,18 @@ function MessageReminderPage({
       </section>
 
       <section className="rounded-lg border border-slate-200 bg-white p-4">
-        <h3 className="text-base font-semibold">回传通知</h3>
+        <div className="flex flex-wrap items-center gap-3 text-sm">
+          <h3 className="text-base font-semibold">回传通知 · {actionableMessages.length}</h3>
+          <select aria-label="通知状态" className="h-9 rounded-lg border px-3" value={filter} onChange={(e) => { setFilter(e.target.value); setPage(1); }}>
+            {["全部", "待处理", "未读", "已处理"].map((s) => <option key={s}>{s}</option>)}
+          </select>
+          <button type="button" className="text-rose-700 disabled:text-slate-400" disabled={current <= 1} onClick={() => setPage(current - 1)}>上一页</button>
+          <span>{current} / {lastPage}</span>
+          <button type="button" className="text-rose-700 disabled:text-slate-400" disabled={current >= lastPage} onClick={() => setPage(current + 1)}>下一页</button>
+        </div>
         {!actionableMessages.length && <p className="mt-3 text-sm text-slate-500">当前筛选下暂无通知。</p>}
         <div className="mt-3 grid gap-2">
-          {actionableMessages.map((message) => (
+          {actionableMessages.slice((current - 1) * 20, current * 20).map((message) => (
             <MessageRow key={message.id} message={message} onOpenProject={onOpenProject} onOpenTask={onOpenTask} onOpenStyleList={onOpenStyleList} onOpenApproval={onOpenApproval} />
           ))}
         </div>
@@ -4001,20 +4220,159 @@ function MilestoneBoard({
   );
 }
 
-function WeekGuidePage({ tasks, projects, onOpenTask }: { tasks: GuideTask[]; projects: PrototypeProject[]; onOpenTask: (projectId: string, taskNo: number) => void }) {
-  const unfinishedTasks = projects.flatMap((project) =>
-    project.tasks
-      .filter((task) => !isDoneStatus(task.status))
-      .map((task) => ({ project, task })),
-  );
+const laneNames = {
+  ready: "今天能做", waiting: "等待前置", review: "送审跟进", hold: "阻塞与暂停", verify: "推断待核实", future: "后续计划",
+};
+type Lane = keyof typeof laneNames;
+
+function laneOf(task: PrototypeTask, today: string): Lane {
+  if (isBlockedStatus(task.status) || isPausedStatus(task.status)) return "hold";
+  if (/^(已送审|送审中)$/.test(task.status)) return "review";
+  if (task.inferredFinish && !task.actualFinish) return "verify";
+  if (task.missingPredecessors.length) return "waiting";
+  const start = parseDateText(task.calculatedStart) ? task.calculatedStart : task.plannedStart;
+  return isStartedStatus(task) || (parseDateText(start) && start <= today) ? "ready" : "future";
+}
+
+function Dependencies({ project, task, open }: {
+  project: PrototypeProject; task: PrototypeTask; open: (id: string, no: number) => void;
+}) {
+  if (!task.missingPredecessors.length) return null;
+  return <div className="mt-2 flex flex-wrap gap-2 text-xs">
+    {task.missingPredecessors.map((label, index) => {
+      const id = task.missingPredecessorIds[index] || label;
+      const upstream = project.tasks.find((t) => t.no !== task.no && (t.projectTaskId === id || t.id === id
+        || t.name === label || t.no === Number(/^#?(\d+)(?:\s|$)/.exec(id)?.[1])));
+      return upstream ? <button type="button" key={id + index} onClick={() => open(project.id, upstream.no)}
+        className="min-h-9 rounded-lg border border-amber-200 bg-amber-50 px-3 py-2 text-left font-semibold text-amber-900 hover:border-amber-500">
+        查看前置 #{upstream.no} {upstream.name} · {upstream.owner} →</button>
+        : <span key={id + index} className="text-amber-800">{label} · 请核对前置任务</span>;
+    })}
+  </div>;
+}
+
+function PersonalDesk({ projects, user, open, scope, setScope, lane, setLane, sort, setSort }: {
+  sort: string; setSort: (value: string) => void;
+  projects: PrototypeProject[]; user: AuthUser; open: (id: string, no: number) => void;
+  scope: string; setScope: (value:string) => void; lane: Lane; setLane: (value:Lane) => void;
+}) {
+  const today = todayDateOnly();
+  const rows = projects.flatMap((project) => project.tasks
+    .filter((t) => (isQueueTask(t) || (!!t.inferredFinish && !t.actualFinish && !isCancelledStatus(t.status) && !t.status.includes("停用"))))
+    .map((task) => ({ project, task, category: laneOf(task, today) })));
+  const owners = uniqueStrings(rows.map(({ task }) => task.owner));
+  const tasks = rows.filter(({ task }) => scope === "team" || (scope === "mine"
+    ? (task.assignedId ? task.assignedId === user.id : [user.name, user.id, user.loginName].includes(task.owner))
+    : task.owner === scope.slice(6)));
+  const visible = tasks.filter((row) => row.category === lane)
+    .sort((a, b) => a.task.ddl.localeCompare(b.task.ddl) || a.task.no - b.task.no);
+  const icons = { ready: ListChecks, waiting: GitPullRequest, review: Send, hold: CirclePause, verify: FileQuestion, future: CalendarDays };
+  const guidance = {
+    ready: "可直接开始或更新进度", waiting: "查看上游任务，确认完成后再开始", review: "核对材料、反馈和补交记录",
+    hold: "核对原因后恢复推进", verify: "排期已推断完成，仍需核实实际日期", future: "提前查看接下来的安排",
+  };
+  const display = sort === "due" ? visible : [...visible].sort((a,b) => a.project.name.localeCompare(b.project.name, "zh-CN") || a.task.no - b.task.no);
+  return <div className="desk">
+    <div className="lane-grid" aria-label="任务分类">
+      {(Object.keys(laneNames) as Lane[]).map((key) => {
+        const Icon = icons[key];
+        return <button key={key} type="button" data-lane={key} aria-pressed={key === lane} onClick={() => setLane(key)}>
+          <span>{laneNames[key]}</span>
+          <strong>{tasks.filter((row) => row.category === key).length}</strong>
+          <i aria-hidden="true"><Icon size={18}/></i>
+        </button>;
+      })}
+    </div>
+    <section className="sheet desk-sheet">
+      <div className="desk-heading">
+        <div><h2>{laneNames[lane]}</h2><p>{guidance[lane]}</p></div>
+        <div className="control-bar">
+          <select aria-label="任务负责人" value={scope} onChange={(e) => setScope(e.target.value)}>
+            <option value="mine">只看我的</option><option value="team">全部成员</option>
+            {owners.map((name) => <option value={"owner:" + name} key={name}>{name}</option>)}
+            {scope.startsWith("owner:") && !owners.includes(scope.slice(6)) && <option value={scope}>{scope.slice(6)}</option>}
+          </select>
+          <select aria-label="任务排序" value={sort} onChange={(e) => setSort(e.target.value)}>
+            <option value="due">预计完成日优先</option><option value="project">按项目排列</option>
+          </select>
+        </div>
+      </div>
+      {!visible.length ? <div className="desk-empty">
+        <ListChecks size={28}/>
+        <p>{scope === "mine" && !tasks.length ? "暂未找到分配给你的任务。" : "当前范围没有“" + laneNames[lane] + "”任务。"}</p>
+        {scope !== "team" && <button className="action-quiet" onClick={() => setScope("team")}>查看全部成员</button>}
+      </div> : <>
+        <div className="desk-labels desk-columns"><span>任务 / 所属项目</span><span>负责人</span><span>当前状态</span><span>排期预计完成</span><span>操作</span></div>
+        {display.map(({project,task}) => {
+          const next = { ready: isStartedStatus(task) ? "登记进度" : "登记开始", waiting: "记录影响", review: task.review?.feedback === "需修改" || task.review?.feedback === "不通过" ? "修改后补交" : "查看送审", hold: isPausedStatus(task.status) ? "查看暂停" : "处理阻塞", verify: "核实记录", future: "查看计划" }[lane];
+          const due = parseDateText(task.ddl) && task.ddl <= today;
+          return <article key={project.id + ":" + task.no}>
+            <div className="desk-columns">
+              <div className="desk-name">
+                <h3><span>#{task.no}</span>{task.name}</h3>
+                <p>{project.code} · {project.name}</p>
+              </div>
+              <div className="desk-owner">{task.owner}<p>{project.team}</p></div>
+              <div className="desk-state"><span className="state-tag" data-state={task.status.includes("逾期") ? "delay" : lane}>{task.status}</span></div>
+              <div className="desk-date" data-urgent={!!due}><span>{task.ddl}</span>
+                {due && <p>{task.ddl === today ? "预计今天" : "已过预计日"}</p>}</div>
+              <button className="desk-next" type="button" onClick={() => open(project.id,task.no)}>{next}<ArrowRight size={15}/></button>
+            </div>
+            {task.review && <div className="desk-reminder">{task.followUp || "审核方"} · {task.review.feedback ? "已反馈 · " + task.review.feedback : task.review.due ? "预计反馈 " + task.review.due + (task.review.due <= today ? " · 请跟进" : "") : "等待反馈"}</div>}
+            {lane === "hold" && task.followUp && <div className="desk-reminder">原因 · {task.followUp}</div>}
+            {lane === "future" && <div className="desk-reminder">计划开始 {task.calculatedStart}</div>}
+            {lane === "verify" && <div className="desk-reminder">排期推断 {task.inferredFinish} · 尚无实际完成记录</div>}
+            <Dependencies project={project} task={task} open={open}/>
+          </article>;
+        })}
+      </>}
+    </section>
+  </div>;
+}
+
+function WeekGuidePage({ tasks, projects, onOpenTask, user }: { user: AuthUser; tasks: GuideTask[]; projects: PrototypeProject[]; onOpenTask: (projectId: string, taskNo: number) => void }) {
+  const [filter, setFilter] = useState("all");
+  const [mine, setMine] = useState(!canUseManagerOverride(user.authRole));
+  const today = todayDateOnly();
+  const week = currentProductGuideWeekWindow();
+  const allTasks = projects.flatMap(project => project.tasks.map(task => ({ project, task })));
+  const byTask = new Map(allTasks.map(row => [row.project.id + ":" + row.task.no, row]));
+  const rows = tasks.flatMap(task => {
+    const source = byTask.get(task.projectId + ":" + task.taskNo);
+    if (!source) return [];
+    const { task: original, project } = source;
+    if (mine && !(original.assignedId ? original.assignedId === user.id : [user.id, user.name, user.loginName].includes(original.owner))) return [];
+    return [{ task, original, project, lane: laneOf(original, today) }];
+  });
+  const visible = rows.filter(row => filter === "all" || row.lane === filter);
+  const unfinishedTasks = allTasks.filter(({task}) => isQueueTask(task));
   const firstUnfinishedTask = unfinishedTasks[0];
 
   return (
     <div className="grid gap-3">
+      <section className="sheet p-4">
+        <div className="mb-3 flex flex-wrap items-center justify-between gap-2">
+          <h2 className="font-semibold">{week.startDate} 至 {week.endDate}</h2>
+          <button type="button" className="action-quiet" aria-pressed={mine} onClick={() => setMine(v => !v)}>只看我的</button>
+        </div>
+        <p className="mb-3 text-sm text-slate-600">保留本周原计划，按今天的前置、送审和阻塞情况筛选。延期线是最晚完成界限。</p>
+        <div className="follow-views">
+          {["all", ...Object.keys(laneNames)].map(key => {
+            const count = key === "all" ? rows.length : rows.filter(row => row.lane === key).length;
+            if (!count && key !== "all" && key !== filter && key !== "ready" && key !== "waiting") return null;
+            return <button type="button" key={key} aria-pressed={filter === key} onClick={() => setFilter(key)}>
+              {key === "all" ? "全部计划" : laneNames[key as Lane]} · {count}
+            </button>;
+          })}
+        </div>
+        {!visible.length && !!tasks.length && <p role="status" className="mt-3 text-sm text-slate-600">当前筛选没有周计划。
+          <button className="font-semibold text-teal-800" onClick={() => {setFilter("all"); setMine(false);}}>查看全部计划</button>
+        </p>}
+      </section>
       {tasks.length === 0 && unfinishedTasks.length > 0 ? (
         <section className="rounded-lg border border-amber-200 bg-amber-50 p-4 text-sm text-amber-900">
           <div className="font-semibold">当前项目组有未完成任务，但没有命中本周需完成、要推进或要开始。</div>
-          <div className="mt-1 text-xs">可以先进入工作台任务队列确认下一步；如果这里仍应出现事项，需要回看项目排期返回的 calculated 日期。</div>
+          <div className="mt-1 text-xs">可在任务队列查看其他日期的安排。</div>
           {firstUnfinishedTask ? (
             <button
               type="button"
@@ -4026,8 +4384,9 @@ function WeekGuidePage({ tasks, projects, onOpenTask }: { tasks: GuideTask[]; pr
           ) : null}
         </section>
       ) : null}
-      {Object.entries(bucketMeta).map(([bucket, meta]) => {
-        const bucketTasks = tasks.filter((task) => task.bucket === bucket);
+      {visible.length > 0 && Object.entries(bucketMeta).map(([bucket, meta]) => {
+        const bucketTasks = visible.filter(row => row.task.bucket === bucket);
+        if (!bucketTasks.length && (filter !== "all" || mine)) return null;
 
         return (
           <section key={bucket} className="rounded-lg border border-slate-200 bg-white p-4">
@@ -4040,17 +4399,20 @@ function WeekGuidePage({ tasks, projects, onOpenTask }: { tasks: GuideTask[]; pr
             </div>
             <div className="mt-3 grid gap-2">
               {bucketTasks.length === 0 ? <div className="rounded-lg border border-dashed border-slate-200 px-3 py-5 text-center text-sm text-slate-400">暂无事项</div> : null}
-              {bucketTasks.map((task) => {
-                const project = projects.find((item) => item.id === task.projectId);
-
+              {bucketTasks.map(({ task, project, original, lane }) => {
                 return (
-                  <button key={`${task.projectId}-${task.bucket}-${task.taskNo}`} type="button" onClick={() => onOpenTask(task.projectId, task.taskNo)} className="grid grid-cols-[1fr_1.2fr_120px_140px_32px] items-center gap-3 rounded-lg border border-slate-200 px-3 py-2 text-left transition hover:bg-slate-50 max-lg:grid-cols-2 max-md:grid-cols-1">
-                    <InfoPair label="项目" value={project?.name ?? task.projectId} strong />
-                    <InfoPair label="任务" value={`#${task.taskNo} ${task.taskName}`} />
-                    <InfoPair label="DDL" value={task.ddl} />
-                    <InfoPair label="延期线" value={task.delayLine} />
-                    <ArrowRight size={16} className="text-slate-400" />
-                  </button>
+                  <div key={task.projectId + ":" + task.taskNo} className="week-row">
+                    <button type="button" onClick={() => onOpenTask(task.projectId, task.taskNo)}>
+                      <div><b>{project.name} · #{task.taskNo} {task.taskName}</b><p>{original.owner} · {original.status}</p></div>
+                      <span className="state-tag" data-state={lane}>{laneNames[lane]}</span>
+                      <div><p>排期预计完成</p>{task.ddl}</div>
+                      <div><p>延期线</p>{task.delayLine}</div>
+                      <ArrowRight size={16}/>
+                    </button>
+                    {original.recordedExpected && original.recordedExpected !== task.ddl &&
+                      <p className="mt-1 text-sm">登记预计完成 · {original.recordedExpected}</p>}
+                    <Dependencies project={project} task={original} open={onOpenTask} />
+                  </div>
                 );
               })}
             </div>
@@ -4139,9 +4501,9 @@ function ProjectDetailPage({ project, setActivePage, onOpenTask }: { project: Pr
               <div>负责人</div>
               <div>状态</div>
               <div>计划完成</div>
-              <div>预计完成</div>
+              <div>登记预计完成</div>
               <div>实际完成</div>
-              <div>DDL</div>
+              <div>排期预计完成</div>
               <div>延期线</div>
               <div>判断依据</div>
               <div />
@@ -4163,7 +4525,7 @@ function ProjectDetailPage({ project, setActivePage, onOpenTask }: { project: Pr
                   <div className="text-slate-600">{task.owner}</div>
                   <div><StatusPill status={task.status} risk={task.risk} /></div>
                   <div className="text-slate-600">{task.plannedFinish}</div>
-                  <div className="text-slate-600">{task.expectedFinish}</div>
+                  <div className="text-slate-600">{task.recordedExpected || "未登记"}</div>
                   <div className="text-slate-600">
                     {task.actualFinish ?? "未填"}
                     {!task.actualFinish && task.inferredFinish ? (

@@ -1,10 +1,11 @@
 "use client";
 
 import { FormEvent, useState } from "react";
+import { PlatformMark } from "@/components/layout/platform-rail";
 import { LogIn } from "lucide-react";
 
-export function LoginForm({ nextPath }: { nextPath: string }) {
-  const [loginName, setLoginName] = useState("admin");
+export function LoginForm({ nextPath, localTest }: { nextPath: string; localTest?: boolean }) {
+  const [loginName, setLoginName] = useState(localTest ? "test-admin" : "admin");
   const [password, setPassword] = useState("");
   const [message, setMessage] = useState<string | null>(null);
   const [isSubmitting, setIsSubmitting] = useState(false);
@@ -36,31 +37,30 @@ export function LoginForm({ nextPath }: { nextPath: string }) {
   }
 
   return (
-    <form onSubmit={handleSubmit} className="w-full max-w-[380px] rounded-lg border border-slate-200 bg-white p-5 shadow-sm">
-      <div className="flex items-center gap-2 text-sm font-semibold text-rose-700">
-        <LogIn size={17} />
-        登录
-      </div>
-      <h1 className="mt-3 text-2xl font-semibold text-slate-950">项目经营管理中台</h1>
-      <div className="mt-1 text-sm text-slate-500">请输入账号和密码</div>
+    <form onSubmit={handleSubmit} className="sheet w-full max-w-[420px] p-7 sm:p-9">
+      <div className="flex items-center gap-2 text-lg font-bold tracking-wide"><PlatformMark/>PLZDOT</div>
+      <h1 className="mt-6 text-2xl font-semibold">登录项目管理平台</h1>
+      <p className="mt-2 text-sm text-slate-600">{localTest ? "使用本机测试账号体验，仅限模拟数据。" : "请输入账号和密码"}</p>
 
       <div className="mt-5 grid gap-3">
         <label className="grid gap-1.5 text-sm">
-          <span className="text-xs font-semibold text-slate-500">登录名</span>
+          <span className="text-sm font-semibold text-slate-700">登录名</span>
           <input
+            autoComplete="username"
             value={loginName}
             onChange={(event) => setLoginName(event.target.value)}
-            className="h-10 rounded-lg border border-slate-200 bg-slate-50 px-3 text-slate-900 outline-none focus:border-rose-300 focus:bg-white focus:ring-2 focus:ring-rose-100"
+            className="h-11 rounded-lg border border-slate-300 bg-white px-3 text-base text-slate-900"
             required
           />
         </label>
         <label className="grid gap-1.5 text-sm">
-          <span className="text-xs font-semibold text-slate-500">密码</span>
+          <span className="text-sm font-semibold text-slate-700">密码</span>
           <input
             type="password"
+            autoComplete="current-password"
             value={password}
             onChange={(event) => setPassword(event.target.value)}
-            className="h-10 rounded-lg border border-slate-200 bg-slate-50 px-3 text-slate-900 outline-none focus:border-rose-300 focus:bg-white focus:ring-2 focus:ring-rose-100"
+            className="h-11 rounded-lg border border-slate-300 bg-white px-3 text-base text-slate-900"
             required
           />
         </label>
@@ -75,7 +75,7 @@ export function LoginForm({ nextPath }: { nextPath: string }) {
       <button
         type="submit"
         disabled={isSubmitting}
-        className="mt-5 inline-flex h-10 w-full items-center justify-center gap-2 rounded-lg bg-slate-900 px-3 text-sm font-semibold text-white hover:bg-slate-700 disabled:cursor-not-allowed disabled:opacity-50"
+        className="action-primary mt-6 w-full"
       >
         <LogIn size={16} />
         {isSubmitting ? "登录中" : "登录"}

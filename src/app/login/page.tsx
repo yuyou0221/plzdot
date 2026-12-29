@@ -21,8 +21,8 @@ export default async function LoginPage({
   }
 
   return (
-    <main className="flex min-h-screen items-center justify-center bg-[#f3f6f8] px-4 py-8 text-slate-950">
-      <LoginForm nextPath={nextPath} />
+    <main className="login-screen flex flex-1 items-center justify-center px-4 py-8">
+      <LoginForm localTest={process.env.APP_ENV === "local-test"} nextPath={nextPath} />
     </main>
   );
 }

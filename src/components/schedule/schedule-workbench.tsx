@@ -3,6 +3,7 @@
 import type { DragEvent as ReactDragEvent, ReactNode } from "react";
 import { useEffect, useMemo, useRef, useState } from "react";
 import { useRouter } from "next/navigation";
+import Link from "next/link";
 import {
   AlertTriangle,
   ArrowUpRight,
@@ -10,7 +11,6 @@ import {
   CalendarDays,
   CalendarRange,
   CheckCircle2,
-  Clock3,
   Database,
   Download,
   Gauge,
@@ -23,8 +23,7 @@ import {
   Upload,
 } from "lucide-react";
 import clsx from "clsx";
-import { AccountPanel } from "@/components/auth/account-panel";
-import { AppSideNav } from "@/components/layout/app-side-nav";
+import { PlatformRail } from "@/components/layout/platform-rail";
 import { ScheduleProjectImportPanel } from "@/components/schedule/schedule-project-import-panel";
 import { canEditOperations, type AuthUser } from "@/lib/auth/permissions";
 import { shanghaiToday } from "@/lib/schedule-domain/business-date";
@@ -93,25 +92,11 @@ const riskAccentClass: Record<RiskLevel, string> = {
   delay: "border-red-200 bg-red-50 text-red-900",
 };
 
-const metricToneClass = [
-  "border-slate-200 bg-white",
-  "border-amber-200 bg-amber-50/70",
-  "border-red-200 bg-red-50/70",
-  "border-blue-200 bg-blue-50/70",
-];
-
-const planningViewLabel: Record<PlanningView, string> = {
-  "milestone-plan": "里程碑看板（规划）",
-  calendar: "上线日历",
-  table: "表格视图",
-  "task-detail": "任务明细",
-};
-
 export function ScheduleWorkbench({ currentUser, data, initialImportOpen = false }: { currentUser: AuthUser; data: ScheduleWorkbenchData; initialImportOpen?: boolean }) {
   const router = useRouter();
   const canEdit = canEditOperations(currentUser);
+  const [toolsOpen, setToolsOpen] = useState(initialImportOpen);
   const [showImport, setShowImport] = useState(initialImportOpen);
-  const [showAccount, setShowAccount] = useState(false);
   const [loadedRunId, setLoadedRunId] = useState(data.scheduleRunId);
   const [search, setSearch] = useState("");
   const [milestone, setMilestone] = useState<Milestone | "全部里程碑">("全部里程碑");
@@ -244,7 +229,7 @@ export function ScheduleWorkbench({ currentUser, data, initialImportOpen = false
     setSelectedProjectId(card.projectId);
     setSelectedMilestoneCardId(card.id);
 
-    if (window.matchMedia("(max-width: 1279px)").matches) {
+    if (window.matchMedia("(max-width: 1449px)").matches) {
       window.requestAnimationFrame(() => {
         document.getElementById("project-detail-panel")?.scrollIntoView({ behavior: "smooth", block: "start" });
       });
@@ -336,51 +321,46 @@ export function ScheduleWorkbench({ currentUser, data, initialImportOpen = false
       : data.months.length > 0
         ? `${data.months[0]} - ${data.months[data.months.length - 1]}`
         : "暂无排期月份";
-  const focusMonthLabel = data.initialMonth ? `初始定位：${data.initialMonth}` : "暂无初始定位";
   const visibleProjectCount = isTaskDetailView
     ? visibleScheduleTaskRows.length
     : isPlanningCalendarLikeView
       ? visibleProjectIds.length
       : visibleCards.length;
   const filterSummary = riskOnly ? "只看延期风险与必然延期" : "显示全部状态";
-  const currentViewLabel = mainView === "forecast" ? "压力预测" : planningViewLabel[planningView];
+  const views = [
+    ["milestone-plan", "里程碑看板", CalendarRange], ["calendar", "上线日历", CalendarDays],
+    ["table", canEdit ? "表格录入" : "表格视图", Table2], ["task-detail", "任务明细", ListFilter], ["forecast", "压力预测", Gauge],
+  ] as const;
+  const activeView = mainView === "forecast" ? "forecast" : planningView;
+  function changeView(key: PlanningView | "forecast") {
+    if (key === "forecast") {
+      setMainView("forecast");
+    } else {
+      setMainView("planning");
+      if (key === "task-detail" && taskRowsLoadState === "idle") setTaskRowsLoadState("loading");
+      setPlanningView(key);
+    }
+  }
 
   return (
     <div className="min-h-screen bg-[#f3f6f8] text-slate-950">
-      <div className="grid min-h-screen grid-cols-[240px_minmax(0,1fr)] max-xl:grid-cols-1">
-        <aside className="min-w-0 border-r border-slate-200 bg-white px-4 py-5 max-xl:border-b max-xl:border-r-0 max-xl:py-2">
-          <div className="border-slate-200 max-xl:flex max-xl:items-center max-xl:justify-between xl:border-b xl:pb-5">
-            <div className="text-lg font-semibold">项目经营管理中台</div>
-            <button className="max-w-[45%] truncate text-sm text-slate-600 xl:hidden" aria-expanded={showAccount} onClick={() => setShowAccount(!showAccount)}>{currentUser.name} · 账号</button>
-            <div className="mt-2 text-sm leading-6 text-slate-500 max-xl:hidden">{data.sourceLabel}</div>
-          </div>
-          <AppSideNav currentPath="/" currentUser={currentUser} />
-          <div className={showAccount ? "" : "max-xl:hidden"}><AccountPanel currentUser={currentUser} /></div>
-        </aside>
+      <div className="platform schedule">
+        <PlatformRail path="/" user={currentUser} />
 
         <main className="min-w-0 px-6 py-5 max-md:px-4">
-          <header className="flex flex-wrap items-start justify-between gap-4">
-            <div className="min-w-0">
-              <div className="flex flex-wrap items-center gap-2 text-sm font-medium text-slate-500">
-                <span className="inline-flex items-center gap-1.5 rounded-full border border-slate-200 bg-white px-2.5 py-1">
-                  <CalendarRange size={14} />
-                  {dateRangeLabel}
-                </span>
-                <span className="inline-flex items-center gap-1.5 rounded-full border border-slate-200 bg-white px-2.5 py-1">
-                  <Clock3 size={14} />
-                  {focusMonthLabel}
-                </span>
-              </div>
-              <h1 className="mt-3 text-2xl font-semibold tracking-tight">项目排期</h1>
-              <div className="mt-2 flex flex-wrap items-center gap-2 text-sm text-slate-500">
-                <span>{currentViewLabel}</span>
-                <span className="text-slate-300">/</span>
-                <span>{filterSummary}</span>
-                <span className="text-slate-300">/</span>
-                <span>{isMilestoneBoardView ? `${new Set(visibleProjectIds).size} 个项目 · ${visibleProjectCount} 张里程碑卡` : `当前筛选 ${visibleProjectCount} 条`}</span>
-              </div>
+          <header className="page-head">
+            <div>
+              <h1>项目排期</h1>
+              <p title={filterSummary}>
+                {dateRangeLabel}　·　{isMilestoneBoardView ? (new Set(visibleProjectIds).size + " 个项目，" + visibleProjectCount + " 个里程碑") : ("已筛选 " + visibleProjectCount + " 条")}
+              </p>
             </div>
-            {canEdit && <div className="flex flex-wrap gap-2">
+            {canEdit && <div className={clsx("control-bar schedule-actions", toolsOpen && "open")}>
+              <Link href="/projects" className="action-primary">
+                <Table2 size={16} /> 项目维护
+              </Link>
+              <button type="button" className="action-quiet tools-switch" aria-expanded={toolsOpen}
+                onClick={() => setToolsOpen(!toolsOpen)}><ListFilter size={16}/>{toolsOpen ? "收起工具" : "更多工具"}</button>
               <ActionButton icon={<Database size={16} />} label={analyzing ? "测算中" : "重新测算"} onClick={handleAnalyze} disabled={analyzing || isSavingCalendarDrafts} />
               <ActionButton icon={<Upload size={16} />} label={showImport ? "收起导入" : "导入 Excel"} onClick={() => setShowImport(!showImport)} />
               <ActionButton
@@ -417,69 +397,20 @@ export function ScheduleWorkbench({ currentUser, data, initialImportOpen = false
             ))}
           </section>
 
-          <section className="mt-4 rounded-lg border border-slate-200 bg-white p-3">
-            <div className="flex flex-wrap items-center justify-between gap-3">
-              <div className="flex min-w-0 flex-1 flex-wrap gap-2">
-                <div className="max-w-full overflow-x-auto pb-1">
-                  <div className="inline-flex h-9 shrink-0 rounded-lg bg-slate-100 p-1">
-                    <button
-                      onClick={() => setMainView("planning")}
-                      className={clsx(
-                        "shrink-0 whitespace-nowrap rounded-md px-3 text-sm font-semibold",
-                        mainView === "planning" ? "bg-white text-rose-700 shadow-sm" : "text-slate-500",
-                      )}
-                    >
-                      规划视图
-                    </button>
-                    <button
-                      onClick={() => setMainView("forecast")}
-                      className={clsx(
-                        "shrink-0 whitespace-nowrap rounded-md px-3 text-sm font-semibold",
-                        mainView === "forecast" ? "bg-white text-rose-700 shadow-sm" : "text-slate-500",
-                      )}
-                    >
-                      压力预测
-                    </button>
-                  </div>
-                </div>
-                {mainView === "planning" ? (
-                  <div className="max-w-full overflow-x-auto pb-1">
-                    <div className="inline-flex h-9 shrink-0 rounded-lg bg-slate-100 p-1">
-                      <PlanningViewButton
-                        active={planningView === "milestone-plan"}
-                        icon={<CalendarRange size={15} />}
-                        label="里程碑看板（规划）"
-                        onClick={() => setPlanningView("milestone-plan")}
-                      />
-                      <PlanningViewButton
-                        active={planningView === "calendar"}
-                        icon={<CalendarDays size={15} />}
-                        label="上线日历"
-                        onClick={() => setPlanningView("calendar")}
-                      />
-                      <PlanningViewButton
-                        active={planningView === "table"}
-                        icon={<Table2 size={15} />}
-                        label={canEdit ? "表格录入" : "表格视图"}
-                        onClick={() => setPlanningView("table")}
-                      />
-                      <PlanningViewButton
-                        active={planningView === "task-detail"}
-                        icon={<ListFilter size={15} />}
-                        label="任务明细"
-                        onClick={() => {
-                          if (taskRowsLoadState === "idle") {
-                            setTaskRowsLoadState("loading");
-                          }
-                          setPlanningView("task-detail");
-                        }}
-                      />
-                    </div>
-                  </div>
-                ) : null}
+          <section className="sheet schedule-tools mt-4 p-3">
+            <div className="plan-segment" role="group" aria-label="排期视图">
+              {views.map(([key,label,Icon]) => <button key={key} type="button" aria-pressed={activeView === key}
+                onClick={() => changeView(key)}><Icon size={16} />{label}</button>)}
+            </div>
+            <div className="plan-options">
+              <select aria-label="切换排期视图" className="mobile-plan-view" value={activeView}
+                onChange={(e) => changeView(e.target.value as typeof activeView)}>
+                {views.map(([key,label]) => <option key={key} value={key}>{label}</option>)}
+              </select>
                 <label className="flex h-9 min-w-64 max-w-full flex-1 items-center gap-2 rounded-lg border border-slate-200 bg-slate-50 px-3 text-sm text-slate-500 max-sm:min-w-0">
                   <Search size={16} className="shrink-0" />
                   <input
+                    aria-label="搜索排期"
                     value={search}
                     onChange={(event) => setSearch(event.target.value)}
                     className="w-full min-w-0 bg-transparent text-slate-900 outline-none placeholder:text-slate-400"
@@ -491,6 +422,7 @@ export function ScheduleWorkbench({ currentUser, data, initialImportOpen = false
                   <label className="flex h-9 items-center gap-2 rounded-lg border border-slate-200 bg-slate-50 px-3 text-sm text-slate-500">
                     <ListFilter size={15} />
                     <select
+                      aria-label="按里程碑筛选"
                       value={milestone}
                       onChange={(event) => setMilestone(event.target.value as Milestone | "全部里程碑")}
                       className="bg-transparent text-slate-900 outline-none"
@@ -503,6 +435,7 @@ export function ScheduleWorkbench({ currentUser, data, initialImportOpen = false
                   </label>
                 ) : null}
                 <button
+                  aria-pressed={riskOnly}
                   onClick={() => setRiskOnly((value) => !value)}
                   className={clsx(
                     "inline-flex h-9 shrink-0 items-center gap-2 rounded-full px-3 text-sm font-semibold",
@@ -512,8 +445,7 @@ export function ScheduleWorkbench({ currentUser, data, initialImportOpen = false
                   <Bell size={15} />
                   只看风险
                 </button>
-              </div>
-              <div className="flex flex-wrap gap-3 text-xs text-slate-500">
+              <div className="plan-legend flex flex-wrap gap-3 text-xs text-slate-500">
                 <Legend color="bg-emerald-500" label="已完成" />
                 <Legend color="bg-emerald-800" label="延期完成" />
                 <Legend color="bg-white ring-1 ring-slate-300" label="正常推进" />
@@ -529,7 +461,7 @@ export function ScheduleWorkbench({ currentUser, data, initialImportOpen = false
                 <>没有符合条件的结果。<button type="button" className="ml-2 font-semibold text-rose-700" onClick={() => { setSearch(""); setRiskOnly(false); setMilestone("全部里程碑"); }}>清除筛选</button></>
               ) : "暂无排期数据"}
             </div>
-          ) : <div className="mt-4 grid grid-cols-[minmax(0,1fr)_360px] gap-4 max-xl:grid-cols-1">
+          ) : <div className="mt-4 grid grid-cols-[minmax(0,1fr)_312px] gap-4 max-[1450px]:grid-cols-1">
             {mainView === "forecast" ? (
               <ScheduleBoard
                 months={data.months}
@@ -825,17 +757,16 @@ function ScheduleBoard({
   const scrollRef = useRef<HTMLDivElement>(null);
   const monthRefs = useRef(new Map<string, HTMLDivElement>());
 
+  function jumpToMonth(month: string) {
+    const scroller = scrollRef.current;
+    const target = monthRefs.current.get(month);
+    if (!scroller || !target) return;
+    const head = scroller.querySelector(".month-head")?.getBoundingClientRect().height ?? 0;
+    scroller.scrollTop = Math.max(0, scroller.scrollTop + target.getBoundingClientRect().top - scroller.getBoundingClientRect().top - head);
+  }
+
   useEffect(() => {
-    if (!initialMonth || !scrollRef.current) {
-      return;
-    }
-
-    const target = monthRefs.current.get(initialMonth);
-    if (!target) {
-      return;
-    }
-
-    scrollRef.current.scrollTop = Math.max(target.offsetTop - 48, 0);
+    if (initialMonth) jumpToMonth(initialMonth);
   }, [initialMonth, months, viewMode]);
 
   return (
@@ -845,17 +776,21 @@ function ScheduleBoard({
           {viewMode === "plan" ? <CalendarRange size={16} /> : <Gauge size={16} />}
           {viewMode === "plan" ? "里程碑看板（规划）" : "压力预测"}
         </div>
-        <div className="text-xs text-slate-500">可上下滚动查看历史月份</div>
+        <select aria-label="跳到月份" className="rounded-lg border border-slate-200 bg-white p-2 text-sm" value=""
+          onChange={(e) => jumpToMonth(e.target.value)}>
+          <option disabled value="">跳到月份</option>
+          {months.map(m => <option key={m} value={m}>{m}</option>)}
+        </select>
       </div>
-      <div ref={scrollRef} className="max-h-[72vh] overflow-auto scroll-smooth">
-        <div className="grid min-w-[1120px] grid-cols-[96px_repeat(6,minmax(160px,1fr))]">
-          <div className="sticky top-0 z-20 border-b border-r border-slate-200 bg-slate-50 p-3 text-center text-sm font-semibold">
+      <div ref={scrollRef} className="max-h-[72vh] overflow-auto" id="milestone-scroll">
+        <div className="month-grid">
+          <div className="month-head sticky left-0 top-0 z-30 border-b border-r border-slate-200 bg-slate-50 p-3 text-center text-sm font-semibold">
             月份
           </div>
           {milestones.map((item) => (
             <div
               key={item}
-              className="sticky top-0 z-20 border-b border-r border-slate-200 bg-rose-50 p-3 text-center text-sm font-semibold last:border-r-0"
+              className="month-head sticky top-0 z-20 border-b border-r border-slate-200 bg-slate-50 p-3 text-center text-sm font-semibold last:border-r-0"
             >
               {item}
             </div>
@@ -906,34 +841,32 @@ function BoardMonthRow({
       <div
         ref={monthRef}
         data-month={month}
-        className="flex min-h-36 items-center justify-center border-b border-r border-slate-200 bg-slate-50 p-3 text-lg font-semibold"
+        className="month-name sticky left-0 z-10 flex items-center justify-center border-b border-r border-slate-200 bg-slate-50 p-2 text-sm font-semibold"
       >
         {month}
       </div>
       {milestones.map((milestone) => {
         const laneCards = cards.filter((card) => cardMonth(card, viewMode) === month && card.milestone === milestone);
         return (
-          <div key={`${month}-${milestone}`} className="min-h-36 border-b border-r border-slate-200 p-3 last:border-r-0">
-            <div className="grid gap-2">
+          <div key={`${month}-${milestone}`} className={clsx("month-cell", !laneCards.length && "empty")}>
+            <span className="month-stage">{milestone}</span>
+            <div className="grid min-w-0 gap-2">
               {laneCards.length > 0 ? (
                 laneCards.map((card) => (
                   <button
                     key={card.id}
                     onClick={() => onSelect(card)}
                     title={`${card.name} · ${card.milestone}`}
-                    className={clsx(
-                      "h-8 truncate rounded-full border px-3 text-sm font-medium shadow-sm transition hover:ring-2 hover:ring-blue-400",
-                      cardClass[card.riskLevel],
-                      selectedCardId === card.id && "ring-2 ring-blue-500",
-                    )}
+                    aria-label={card.name + " · " + card.milestone + " · " + riskLabel[card.riskLevel]}
+                    aria-pressed={selectedCardId === card.id}
+                    data-risk={card.riskLevel}
+                    className="plan-card"
                   >
-                    {card.name}
+                    {card.name}<small>{riskLabel[card.riskLevel]}</small>
                   </button>
                 ))
               ) : (
-                <div className="flex h-8 items-center justify-center rounded-full border border-dashed border-slate-200 text-xs text-slate-400">
-                  无项目
-                </div>
+                <div className="pt-1 text-center text-sm text-slate-400" aria-label="无项目">—</div>
               )}
             </div>
           </div>
@@ -1185,7 +1118,7 @@ function LaunchCalendarView({
                   title={option.rangeLabel}
                   className={clsx(
                     "rounded-md px-3 py-1.5 text-xs font-semibold",
-                    selectedCycleStart === option.startMonth ? "bg-white text-rose-700 shadow-sm" : "text-slate-500",
+                    selectedCycleStart === option.startMonth ? "bg-white text-teal-800 shadow-sm" : "text-slate-500",
                   )}
                 >
                   {option.label}
@@ -1872,11 +1805,10 @@ function PlanningTableView({
                         onClick={() => saveProject(project, draft)}
                       />
                       <TableActionButton
-                        icon={<Trash2 size={14} />}
-                        label="删除"
-                        tone="danger"
-                        disabled={isSaving}
-                        onClick={() => deleteProject(project)}
+                        icon={<ArrowUpRight size={14} />}
+                        label="维护"
+                        disabled={isSaving || isDirty}
+                        onClick={() => window.location.assign("/projects?id=" + encodeURIComponent(project.projectId))}
                       />
                     </div>
                   </td>}
@@ -2042,34 +1974,6 @@ function PlanningTableView({
       await onSaved(result.message ?? `${project.name} 已保存。`);
     } catch {
       onNotify("项目规划保存接口暂时不可用。", "warning");
-    } finally {
-      setSavingRowId(null);
-    }
-  }
-
-  async function deleteProject(project: CalendarProject) {
-    if (!window.confirm(`确定删除「${project.name}」吗？删除后会同时清理它的排期结果和提醒。`)) {
-      return;
-    }
-
-    setSavingRowId(project.projectId);
-    try {
-      const response = await fetch(`/api/projects/${project.projectId}`, { method: "DELETE" });
-      const result = await readProjectMutationResponse(response);
-
-      if (!response.ok || !result.ok) {
-        onNotify(result.message ?? "项目没有删除成功。", "warning");
-        return;
-      }
-
-      setDrafts((value) => {
-        const next = { ...value };
-        delete next[project.projectId];
-        return next;
-      });
-      await onSaved(result.message ?? `${project.name} 已删除。`);
-    } catch {
-      onNotify("删除项目接口暂时不可用。", "warning");
     } finally {
       setSavingRowId(null);
     }
@@ -2254,9 +2158,12 @@ function ProjectDetailPanel({ project, selectedCard }: { project: ProjectDetail;
     selectedCard && (selectedCard.riskLevel === "risk" || selectedCard.riskLevel === "delay" || selectedCard.riskLevel === "doneLate");
 
   return (
-    <aside id="project-detail-panel" className="rounded-lg border border-slate-200 bg-white xl:sticky xl:top-5 xl:max-h-[calc(100vh-2.5rem)] xl:overflow-auto">
+    <aside id="project-detail-panel" className="rounded-lg border border-slate-200 bg-white min-[1450px]:sticky min-[1450px]:top-5 min-[1450px]:max-h-[calc(100vh-2.5rem)] min-[1450px]:overflow-auto">
       <div className="border-b border-slate-200 p-4">
-        <div className="mb-2 text-xs font-semibold text-slate-400">项目详情</div>
+        <div className="mb-2 flex items-center justify-between text-sm font-semibold text-slate-600">
+          项目详情
+          <button type="button" className="text-teal-800 min-[1450px]:hidden" onClick={() => document.querySelector(".schedule-tools")?.scrollIntoView()}>↑ 返回排期</button>
+        </div>
         <div className="flex items-start justify-between gap-3">
           <div>
             <h2 className="text-xl font-semibold">{project.name}</h2>
@@ -2264,7 +2171,7 @@ function ProjectDetailPanel({ project, selectedCard }: { project: ProjectDetail;
               {project.projectTeam} · 产品研发：{project.owner} · 产品美术：{project.artOwner}
             </div>
           </div>
-          <span className={clsx("rounded-full px-2.5 py-1 text-xs font-semibold", badgeClass[selectedRiskLevel])}>
+          <span className={clsx("shrink-0 rounded-lg px-2.5 py-1 text-xs font-semibold", badgeClass[selectedRiskLevel])}>
             {riskLabel[selectedRiskLevel]}
           </span>
         </div>
@@ -2399,33 +2306,8 @@ function ActionButton({
       onClick={onClick}
       disabled={disabled}
       className={clsx(
-        "inline-flex h-9 items-center gap-2 rounded-lg border border-slate-200 bg-white px-3 text-sm font-semibold text-slate-700 shadow-sm hover:bg-slate-50",
+        "action-quiet",
         disabled ? "cursor-not-allowed opacity-60" : "",
-      )}
-    >
-      {icon}
-      {label}
-    </button>
-  );
-}
-
-function PlanningViewButton({
-  active,
-  icon,
-  label,
-  onClick,
-}: {
-  active: boolean;
-  icon: ReactNode;
-  label: string;
-  onClick: () => void;
-}) {
-  return (
-    <button
-      onClick={onClick}
-      className={clsx(
-        "inline-flex shrink-0 items-center gap-1.5 whitespace-nowrap rounded-md px-3 text-sm font-semibold",
-        active ? "bg-white text-rose-700 shadow-sm" : "text-slate-500",
       )}
     >
       {icon}
@@ -2438,17 +2320,10 @@ function MetricCard({ metric, index }: { metric: Metric; index: number }) {
   const Icon = index === 0 ? CheckCircle2 : index === 1 || index === 2 ? AlertTriangle : Bell;
 
   return (
-    <div className={clsx("rounded-lg border p-3 shadow-sm max-sm:p-2", metricToneClass[index] ?? "border-slate-200 bg-white")}>
-      <div className="flex items-start justify-between gap-3">
-        <div>
-          <div className="text-2xl font-semibold">{metric.value}</div>
-          <div className="mt-1 text-sm font-medium">{metric.label}</div>
-        </div>
-        <span className="rounded-lg bg-white/80 p-2 text-slate-600 ring-1 ring-slate-200">
-          <Icon size={16} />
-        </span>
-      </div>
-      <div className="mt-2 text-xs text-slate-500 max-sm:hidden">{metric.helper}</div>
+    <div className="sheet schedule-metric" data-index={index}>
+      <div><span>{metric.label}</span><Icon size={18} /></div>
+      <strong>{metric.value}</strong>
+      <p>{metric.helper}</p>
     </div>
   );
 }

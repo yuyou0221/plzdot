@@ -1,9 +1,8 @@
 import Link from "next/link";
 import { notFound } from "next/navigation";
 import { LockKeyhole } from "lucide-react";
-import { AccountPanel } from "@/components/auth/account-panel";
 import { FinanceProjectFactEditor } from "@/components/finance/finance-project-fact-editor";
-import { AppSideNav } from "@/components/layout/app-side-nav";
+import { PlatformRail } from "@/components/layout/platform-rail";
 import { requireCurrentUser } from "@/lib/auth/current-user";
 import { canAccessFinance } from "@/lib/auth/permissions";
 import { getFinanceProjectEstimate } from "@/lib/finance/finance-estimation-repository";
@@ -29,17 +28,8 @@ export default async function FinanceProjectPage({ params }: { params: Promise<{
 
   return (
     <div className="min-h-screen bg-[#f3f6f8] text-slate-950">
-      <div className="grid min-h-screen grid-cols-[240px_minmax(0,1fr)] max-xl:grid-cols-1">
-        <aside className="border-r border-slate-200 bg-white px-5 py-6 max-xl:border-b max-xl:border-r-0">
-          <div>
-            <p className="text-xs font-semibold uppercase tracking-[0.2em] text-rose-500">PLZDOT</p>
-            <h1 className="mt-2 text-xl font-black text-slate-950">项目管理平台</h1>
-            <p className="mt-1 text-sm text-slate-500">项目财务编辑</p>
-          </div>
-          <AppSideNav currentPath="/finance" currentUser={currentUser} />
-          <AccountPanel currentUser={currentUser} />
-        </aside>
-
+      <div className="platform finance">
+        <PlatformRail path="/finance" user={currentUser} />
         <main className="px-6 py-6 max-md:px-4">
           <FinanceProjectFactEditor project={project} />
         </main>

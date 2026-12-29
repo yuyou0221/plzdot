@@ -1,4 +1,6 @@
-export const SESSION_COOKIE_NAME = "ppm_session";
+const localScope = process.env.APP_ENV === "local-test" ? process.env.AUTH_SESSION_SCOPE : undefined;
+export const SESSION_COOKIE_NAME = localScope === "follow-up" ? "ppm_follow_up_session"
+  : localScope === "team-flow" ? "ppm_team_flow_session" : "ppm_session";
 export const SESSION_MAX_AGE_SECONDS = 60 * 60 * 24 * 7;
 
 export type SessionPayload = {
