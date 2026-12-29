@@ -204,7 +204,7 @@ body:has(.rail-drawer[open]) {overflow:hidden}
  .desk-state {grid-area:1/2/2/3;justify-self:end}
  .desk-date {grid-area:3/1/4/2;font-size:var(--text-xs)}
  .desk-date p {display:inline;margin-left:5px}
- .desk-date span:before {content:"截止 ";color:var(--secondary)}
+ .desk-date span:before {content:"预计 ";color:var(--secondary)}
  .desk-next {grid-area:2/2/4/3;min-height:42px;font-size:var(--text-sm)}
 }
 @media(max-width:389px) {
@@ -383,4 +383,75 @@ body:has(.rail-drawer[open]) {overflow:hidden}
  .read-large .schedule-tools select {font-size:15px}
  .read-large .task-tabs button {font-size:13px}
  .read-large .desk-date p {display:block;margin-left:0}
+}
+
+/* Task follow-up and weekly planning */
+.follow-notice,.follow-entry,.follow-result,.follow-dialog header {display:flex;align-items:center;gap:12px;justify-content:space-between}
+.follow-notice {color:#07584f;width:100%;padding:12px 16px;margin-bottom:16px;background:#e4f6f2;border:1px solid #bfdfd8;border-radius:12px;font-size:var(--text-sm)}
+.follow-notice span {margin-right:auto;text-align:left}
+.follow-notice:hover {border-color:#08786e}
+.follow-entry {padding:12px 0 3px;font-size:var(--text-sm);color:var(--secondary);overflow-wrap:anywhere}
+.follow-entry b {color:#065f55}
+.follow-body,.follow-board,.week-row {overflow-wrap:anywhere;min-width:0}
+.follow-views {display:flex;align-items:center;gap:8px;flex-wrap:wrap}
+.follow-board .follow-views {padding:0 20px 15px}
+.follow-views button {border-radius:8px;padding:9px 14px;font-size:var(--text-sm);font-weight:600;background:#f0f4f8;color:#46596c;min-height:40px}
+.follow-views button:is(:hover,[aria-pressed=true]) {background:var(--accent);color:#fff}
+.follow-line {display:grid;align-items:center;padding:16px 22px;gap:18px;grid-template-columns:108px minmax(0,1fr) auto;border-top:1px solid var(--line);font-size:var(--text-sm)}
+.follow-line h3,.follow-dialog h2 {font-weight:650;font-size:17px;line-height:1.5}
+.follow-line p,.week-row p,.follow-dialog header p,.follow-history small {color:var(--secondary);font-size:14px;margin-top:4px;line-height:1.55}
+.follow-toast {position:fixed;z-index:80;bottom:26px;left:50%;transform:translateX(-50%);width:max-content;max-width:94vw;background:#094e46;color:white;border-radius:12px;padding:14px 20px;box-shadow:0 8px 28px #0b353024}
+.follow-dialog {margin:auto;border-radius:18px;width:min(580px,94vw);max-height:90dvh;overflow:auto;background:white;color:var(--ink);box-shadow:0 14px 55px #0c293a35;font-size:15px;--text-sm:15px}
+.read-large .follow-dialog {--text-sm:17px;font-size:17px}
+.follow-dialog::backdrop {background:#12273977}
+body:has(.follow-dialog[open]) {overflow:hidden}
+.follow-dialog header {position:sticky;z-index:1;top:0;padding:16px 22px;background:white;border-bottom:1px solid var(--line);overflow-wrap:anywhere}
+.follow-dialog header button {padding:8px}
+.follow-body {padding:18px 22px}
+.follow-dialog label {display:grid;gap:6px;font-size:var(--text-sm);font-weight:600;min-width:0}
+.follow-dialog :is(input,select,textarea){border:1px solid #bfcedb;border-radius:9px;min-height:43px;width:100%;min-width:0;background:white;padding:9px;font-size:max(16px,var(--text-sm));font-weight:400}
+.follow-dialog :disabled {opacity:.72}
+.follow-result,.follow-history {padding-top:12px;border-top:1px solid var(--line)}
+.follow-result {align-items:end}
+.follow-result label {flex:1}
+.follow-history {margin-top:10px}
+.follow-history p {white-space:pre-wrap;margin-block:4px}
+.week-row {border:1px solid var(--line);border-radius:10px;padding:12px}
+.week-row:has(button:hover) {background:#f6fafb}
+.week-row>button {display:grid;align-items:center;gap:12px;grid-template-columns:minmax(0,1fr) 110px 110px 110px 20px;width:100%;text-align:left;font-size:var(--text-sm)}
+.week-row .state-tag {justify-self:start}
+@media(max-width:900px) {
+  .week-row>button {grid-template-columns:minmax(0,1fr) auto;gap:6px}
+  .week-row>button svg {display:none}
+  .follow-line {grid-template-columns:minmax(0,1fr);gap:10px}
+  .follow-line>div:first-child {display:flex;gap:10px;align-items:center}
+  .follow-line>div:first-child p {margin:0}
+}
+@media(max-width:650px){
+  .follow-entry,.follow-notice {gap:8px}
+  .follow-notice {display:grid;grid-template-columns:auto 1fr auto;padding:10px 12px}
+  .follow-notice span {grid-area:2/2/3/4;font-size:14px}
+  .follow-line {padding:15px}
+  .follow-board .follow-views{padding-inline:14px}
+  .follow-views {display:grid;grid-template-columns:1fr 1fr;gap:6px}
+  .follow-views button {font-size:14px;padding:8px 4px}
+  .follow-body,.follow-dialog header {padding:14px}
+  .follow-result {display:grid;align-items:stretch}
+  .week-row>button {font-size:14px}
+  .week-row>button>div:first-child {grid-column:1/-1}
+  .week-row .state-tag {grid-column:1/-1}
+}
+
+.project-delta {display:grid;grid-template-columns:6em minmax(0,1fr);gap:10px;padding-block:7px;font-size:var(--text-sm)}
+.project-delta span {color:var(--secondary)}
+.reconcile {overflow-wrap:anywhere;font-size:var(--text-sm)}
+.reconcile label {cursor:pointer;display:flex;align-items:center;gap:9px;background:#f4f7fa;border:1px solid #dce4ed;border-radius:9px;padding:11px}
+.reconcile label:has(input:checked) {background:var(--soft);border-color:#82cdbf;color:#095e54}
+.reconcile input {accent-color:var(--accent);flex-shrink:0;width:17px;height:17px}
+.follow-result label {width:100%}
+.follow-result input {min-width:0}
+@media(max-width:650px) {
+ .follow-result {grid-template-columns:minmax(0,1fr)}
+ .follow-result label {justify-self:stretch}
+ .project-delta {grid-template-columns:5em minmax(0,1fr)}
 }

@@ -1,5 +1,6 @@
 "use client";
 
+import { HistoryButton, Reconcile } from "./project-changes";
 import { useRouter } from "next/navigation";
 import { Fragment, useEffect, useRef, useState } from "react";
 import { Archive, ArchiveRestore, Check, Pencil, Plus, Search, X } from "lucide-react";
@@ -72,6 +73,7 @@ export function ProjectEditor({ rows, initialId }: { rows: ProjectRow[]; initial
             <div className="break-all">{row.values.projectTeamId || "未分组"}<div className="mt-1 text-xs text-slate-500">{row.values.projectOwnerId || "待指定产品研发"}</div></div>
             <div className="tabular-nums"><div className="mb-1 text-xs text-slate-500 lg:hidden">计划上线</div>{row.values.plannedLaunchDate}</div>
             <div className="col-span-2 lg:col-span-1"><span className="state-tag" data-state={archived ? "future" : "active"}>{archived ? "恢复至" + row.restoreStage : row.stage}</span>
+              <div><HistoryButton row={row} /></div>
               {archived && row.reason && <div className="mt-2 break-all text-xs text-slate-500">{row.reason}</div>}
             </div>
             <div className="col-span-2 flex flex-wrap justify-end gap-2 lg:col-span-1">
@@ -98,12 +100,16 @@ export function ProjectEditor({ rows, initialId }: { rows: ProjectRow[]; initial
   );
 }
 
-function Editor({ change: { action, row }, onClose, onSaved }: {
+function Editor({ change: { action, row: original }, onClose, onSaved }: {
   change: Change;
   onClose: () => void;
   onSaved: (result: { message: string; scheduled: boolean }) => void;
 }) {
   const ref = useRef<HTMLDialogElement>(null);
+  const [row, setRow] = useState(original);
+  const [conflict, setConflict] = useState<ProjectRow>();
+  const bodyRef = useRef<HTMLDivElement>(null);
+  const router = useRouter();
   const [draft, setDraft] = useState<Values>(() => row?.values ?? blankValues());
   const [reason, setReason] = useState("");
   const [confirm, setConfirm] = useState(false);
@@ -120,9 +126,23 @@ function Editor({ change: { action, row }, onClose, onSaved }: {
     return () => dialog.close();
   }, []);
 
+  const dirty = diff.length > 0 || !!reason.trim();
+  useEffect(() => {
+    if (!dirty && !busy) return;
+    const warn = (event: BeforeUnloadEvent) => { event.preventDefault(); event.returnValue = true; };
+    window.addEventListener("beforeunload", warn);
+    return () => window.removeEventListener("beforeunload", warn);
+  }, [dirty, busy]);
+  useEffect(() => { bodyRef.current?.scrollTo(0, 0); }, [confirm, conflict]);
+  function dismiss() {
+    if (busy || (dirty && !window.confirm("放弃尚未保存的项目修改？"))) return;
+    if (conflict || row !== original || uncertain) router.refresh();
+    onClose();
+  }
+
   async function submit() {
     setError("");
-    if (busy || uncertain) return;
+    if (busy || uncertain || conflict) return;
     if (needsReason && !reason.trim()) return setError("请填写具体原因。");
     if (!scope && !confirm) {
       if (draft.projectStartDate > draft.plannedLaunchDate) return setError("启动日期不能晚于计划上线日期。");
@@ -138,6 +158,10 @@ function Editor({ change: { action, row }, onClose, onSaved }: {
           values: Object.fromEntries(diff.map(([key]) => [key, draft[key].trim()])) }),
       });
       const result = await res.json();
+      if (res.status === 409 && action === "edit" && row && result.latest?.id === row.id && !result.latest.archived) {
+        setConflict(result.latest);
+        return;
+      }
       if (!res.ok || !result.saved) {
         if (res.status >= 500 || result.message?.includes("刷新")) setUncertain(true);
         setError(result.message || "未能确认结果，请刷新后核对。");
@@ -153,20 +177,28 @@ function Editor({ change: { action, row }, onClose, onSaved }: {
   }
 
   return (
-    <dialog ref={ref} aria-labelledby="project-dialog-title" onCancel={(e) => { e.preventDefault(); if (!busy) onClose(); }}
+    <dialog ref={ref} aria-labelledby="project-dialog-title" onCancel={(e) => { e.preventDefault(); dismiss(); }}
       className="fixed inset-0 m-auto max-h-[92dvh] w-[min(94vw,720px)] rounded-2xl bg-white text-slate-900 shadow-xl backdrop:bg-slate-950/40">
       <form className="flex max-h-[92dvh] flex-col" onSubmit={(e) => { e.preventDefault(); void submit(); }}>
         <div className="flex items-center justify-between gap-3 border-b border-slate-100 px-5 py-4">
-          <div><h2 className="text-lg font-semibold" id="project-dialog-title">{confirm ? "核对变更" : labels[action]}</h2>
+          <div><h2 className="text-lg font-semibold" id="project-dialog-title">{conflict ? "核对并发修改" : confirm ? "核对变更" : labels[action]}</h2>
             {row && <p className="mt-1 break-all text-sm text-slate-500">{row.values.projectCode} · {row.values.projectName}</p>}</div>
-          <button type="button" aria-label="关闭" className="rounded-lg p-2 hover:bg-slate-100" disabled={busy} onClick={onClose}><X size={20}/></button>
+          <button type="button" aria-label="关闭" className="rounded-lg p-2 hover:bg-slate-100" disabled={busy} onClick={dismiss}><X size={20}/></button>
         </div>
-        <div className="min-h-0 overflow-y-auto p-5">
-          {scope && row ? (
+        <div ref={bodyRef} className="min-h-0 overflow-y-auto p-5">
+          {conflict && row ? (
+            <Reconcile base={row} local={draft} latest={conflict} proceed={values => {
+              setRow(conflict);
+              setDraft(values);
+              setConflict(undefined);
+              setConfirm(false);
+              setError("");
+            }}/>
+          ) : scope && row ? (
             <div className="grid gap-3 text-sm leading-6">
               <p className="rounded-lg bg-amber-50 p-4 text-amber-950">{action === "archive"
-                ? "移出后将退出当前排期、产品组工作清单和在排财务测算。历史记录保留，可从“已移出”恢复。"
-                : "恢复后沿用原项目 ID 和关联记录，重新加入排期。恢复阶段为“" + row.restoreStage + "”。"}</p>
+                ? "移出后将退出当前排期、产品组跟进清单和在排财务测算。保留建模、附件和历史记录，可从“已移出”恢复。"
+                : "恢复后沿用原项目 ID 和关联记录，重新加入排期。请一并复查未办结的跟进。恢复阶段为“" + row.restoreStage + "”。"}</p>
               <p>关联任务 {row.tasks} 条 · 建模款式 {row.styles} 条 · {row.finance ? "已关联财务记录" : "无财务记录"}</p>
               {row.reason && <p className="break-all text-slate-600">移出原因　{row.reason}</p>}
             </div>
@@ -196,15 +228,15 @@ function Editor({ change: { action, row }, onClose, onSaved }: {
               })}
             </div>
           )}
-          {needsReason && !confirm && <label className="mt-4 block text-sm font-medium">
+          {needsReason && !confirm && !conflict && <label className="mt-4 block text-sm font-medium">
             {delayed ? "延期原因" : labels[action] + "原因"} <span className="text-rose-700">*</span>
             <textarea required disabled={busy} aria-label="操作原因" className={input + " min-h-20 py-2"} maxLength={500} value={reason} onChange={(e) => setReason(e.target.value)}/>
           </label>}
         </div>
         {error && <div role="alert" className="mx-5 mb-3 rounded-md bg-rose-50 px-3 py-2 text-sm text-rose-800">{error}</div>}
         <div className="flex justify-end gap-3 border-t border-slate-100 p-4">
-          <button type="button" className={outline} disabled={busy} onClick={() => { if (confirm && !uncertain) { setConfirm(false); setError(""); } else onClose(); }}>{confirm && !uncertain ? "返回修改" : "取消"}</button>
-          {uncertain ? <button type="button" className={primary} onClick={() => window.location.reload()}>刷新核对</button> :
+          <button type="button" className={outline} disabled={busy} onClick={() => { if (confirm && !uncertain && !conflict) { setConfirm(false); setError(""); } else dismiss(); }}>{confirm && !uncertain && !conflict ? "返回修改" : "取消"}</button>
+          {conflict ? null : uncertain ? <button type="button" className={primary} onClick={() => window.location.reload()}>刷新核对</button> :
             <button type="submit" className={primary} disabled={busy}><Check size={16}/>{busy ? "保存并重算中…" : scope ? "确认" + labels[action] : confirm ? "确认保存" : "核对变更"}</button>}
         </div>
       </form>

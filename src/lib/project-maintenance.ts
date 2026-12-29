@@ -4,9 +4,10 @@ import type { AuthUser } from "@/lib/auth/permissions";
 import { prisma } from "@/lib/db/prisma";
 import { removedFromScheduleStatus, scheduleSimulationDataPrefix } from "@/lib/schedule-simulation";
 import { recordPlannedLaunchDateAdjustment } from "@/lib/schedule-planning-adjustments";
-import { fields, required, blankValues, type ProjectRow, type Values } from "@/app/projects/fields";
+import { fields, required, blankValues, type ProjectRow, type ProjectHistory, type Values } from "@/app/projects/fields";
 
 export class MaintenanceError extends Error {}
+export class ProjectVersionConflict extends MaintenanceError {}
 
 function archived(p: Pick<Project, "status" | "currentStage">) {
   return [p.status, p.currentStage].some((s) => s?.includes("移出规划"));
@@ -40,8 +41,8 @@ function recoverState(previous?: string | null) {
   return { status: "规划中", currentStage: null };
 }
 
-export async function listMaintenanceProjects(): Promise<ProjectRow[]> {
-  const projects = await prisma.project.findMany({ where: scope, orderBy: [{ plannedLaunchDate: "asc" }, { id: "asc" }] });
+export async function listMaintenanceProjects(onlyId?: string): Promise<ProjectRow[]> {
+  const projects = await prisma.project.findMany({ where: onlyId ? { ...scope, id: onlyId } : scope, orderBy: [{ plannedLaunchDate: "asc" }, { id: "asc" }] });
   const ids = projects.map((p) => p.id);
   const where = { projectId: { in: ids } };
   const [tasks, styles, facts, changes] = await Promise.all([
@@ -121,7 +122,7 @@ export async function changeProject(body: Record<string, unknown>, user: AuthUse
     await tx.$queryRaw`SELECT 1 AS locked FROM pg_advisory_xact_lock(512760, 2)`;
     const project = action === "create" ? null : await tx.project.findFirst({ where: { ...scope, id: text(body.id) } });
     if (action !== "create" && (!project || project.updatedAt.toISOString() !== body.version)) {
-      throw new MaintenanceError("项目已变化，请刷新后核对最新资料。");
+      throw new ProjectVersionConflict("项目已变化，请刷新后核对最新资料。");
     }
     if (project && archived(project) !== (action === "restore")) throw new MaintenanceError("项目状态已改变，请刷新。");
     const changesScope = action === "archive" || action === "restore";
@@ -172,4 +173,38 @@ export async function changeProject(body: Record<string, unknown>, user: AuthUse
     } });
     return { id: saved.id, name: saved.projectName, label };
   }, { isolationLevel: "Serializable", timeout: 15_000 });
+}
+
+function decodedValues(json: string | null): Record<string, unknown> {
+  if (json) {
+    try {
+      const obj = JSON.parse(json);
+      if (obj && typeof obj === "object" && !Array.isArray(obj)) return obj;
+    } catch { /* A legacy change without a valid snapshot still has its author and reason. */ }
+  }
+  return {};
+}
+
+export async function projectHistory(projectId: string): Promise<ProjectHistory[] | null> {
+  const project = await prisma.project.findFirst({ where: { ...scope, id: projectId }, select: { id: true } });
+  if (!project) return null;
+  const entries = await prisma.scheduleAdjustment.findMany({
+    where: { entityType: "Project", entityId: projectId, changedField: { in: [mark, "webProjectFields"] } },
+    orderBy: [{ createdAt: "desc" }, { id: "desc" }],
+    select: { id: true, adjustmentType: true, reason: true, fromValue: true, toValue: true, createdByName: true, createdAt: true, changedField: true },
+  });
+  return entries.map(row => {
+    const before = decodedValues(row.fromValue);
+    const after = decodedValues(row.toValue);
+    const keys = row.changedField === mark ? [["status", "状态"], ["currentStage", "项目阶段"]] : fields;
+    return {
+      id: row.id, action: row.adjustmentType, author: row.createdByName || "未记录经办人",
+      time: row.createdAt.toISOString(), reason: row.reason || "",
+      edits: keys.flatMap(([key, label]) => {
+        const a = String(before[key] ?? "");
+        const b = String(after[key] ?? "");
+        return a === b ? [] : [{ label, before: a, after: b }];
+      }),
+    };
+  });
 }

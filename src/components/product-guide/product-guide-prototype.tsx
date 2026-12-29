@@ -19,6 +19,7 @@ import {
   X,
 } from "lucide-react";
 import clsx from "clsx";
+import { FollowBoard, FollowButton, FollowNotice } from "./follow-ups";
 import { PlatformRail } from "@/components/layout/platform-rail";
 import type { AuthUser } from "@/lib/auth/permissions";
 import { classifyProductGuideWeeklyTask, currentProductGuideWeekWindow } from "@/lib/product-guide-weekly-work";
@@ -27,7 +28,7 @@ import type { ProjectCard } from "@/lib/sample-schedule";
 import type { ProductGuidePageData as ProductGuidePrototypeScheduleData } from "@/lib/product-guide-prototype-data";
 import { scheduleMilestones } from "@/lib/schedule-domain/milestones";
 
-type PageKey = "personal" | "workbench" | "plan" | "forecast" | "week" | "detail";
+type PageKey = "personal" | "follow" | "workbench" | "plan" | "forecast" | "week" | "detail";
 type WorkbenchPageKey = "task" | "messages" | "approval";
 type RiskLevel = "done" | "doneLate" | "normal" | "risk" | "delay";
 
@@ -85,6 +86,7 @@ type PrototypeTask = {
   calculatedFinish: string;
   latestFinish: string;
   expectedFinish: string;
+  recordedExpected?: string;
   actualStart?: string;
   actualFinish?: string;
   inferredFinish?: string;
@@ -225,6 +227,62 @@ type TaskOperationDraft = {
   feedbackDue?: string;
 };
 
+type InputPatch = Partial<Omit<TaskOperationDraft, "taskKey" | "previousReview">>;
+
+function useTaskDrafts() {
+  const [edits, setEdits] = useState<Record<string, InputPatch>>({});
+  const count = Object.keys(edits).length;
+  useEffect(() => {
+    if (!count) return;
+    function warn(event: BeforeUnloadEvent) {
+      event.preventDefault();
+      event.returnValue = true;
+    }
+    function leaving(event: MouseEvent) {
+      const link = event.target instanceof Element ? event.target.closest("a") : null;
+      if (!link || link.target === "_blank" || link.hasAttribute("download") || event.ctrlKey || event.metaKey ||
+        event.shiftKey || event.altKey || event.button !== 0 || event.defaultPrevented) return;
+      if (link.pathname === window.location.pathname && link.search === window.location.search && link.origin === window.location.origin) return;
+      if (!window.confirm("离开产品组将丢失未提交的任务输入，继续离开？")) {
+        event.preventDefault();
+        event.stopPropagation();
+      }
+    }
+    window.addEventListener("beforeunload", warn);
+    document.addEventListener("click", leaving, true);
+    return () => {
+      window.removeEventListener("beforeunload", warn);
+      document.removeEventListener("click", leaving, true);
+    };
+  }, [count]);
+
+  function update(key: string, patch: InputPatch, defaults: TaskOperationDraft) {
+    setEdits(prev => {
+      const item = { ...prev[key], ...patch };
+      for (const name of Object.keys(item) as Array<keyof InputPatch>) {
+        const empty = name === "materials" ? [] : "";
+        if (JSON.stringify(item[name] ?? empty) === JSON.stringify(defaults[name] ?? empty)) delete item[name];
+      }
+      const next = { ...prev };
+      if (Object.keys(item).length) next[key] = item;
+      else delete next[key];
+      return next;
+    });
+  }
+  function clear(key: string, fields?: Array<keyof InputPatch>) {
+    setEdits(prev => {
+      if (!prev[key]) return prev;
+      const next = { ...prev };
+      const item = { ...prev[key] };
+      for (const name of fields ?? []) delete item[name];
+      if (fields && Object.keys(item).length) next[key] = item;
+      else delete next[key];
+      return next;
+    });
+  }
+  return { count, edits, update, clear };
+}
+
 type StyleListContext = {
   project: PrototypeProject;
   task: PrototypeTask;
@@ -332,6 +390,7 @@ const riskClass: Record<RiskLevel, string> = {
 
 const pages: Array<{ key: PageKey; label: string; icon: typeof Gauge }> = [
   { key: "personal", label: "我的工作", icon: ListChecks },
+  { key: "follow", label: "跟进清单", icon: Bell },
   { key: "workbench", label: "工作台", icon: Gauge },
   { key: "plan", label: "产品规划", icon: CalendarDays },
   { key: "forecast", label: "压力预测", icon: AlertTriangle },
@@ -1278,6 +1337,7 @@ function applyTaskFactExchangeToScheduleRows(rows: ScheduleTaskRow[], exchange: 
       return {
         ...updated,
         expectedFinishDate: textOrUndefined(payload.expectedFinishDate) ?? row.expectedFinishDate,
+        recordedExpected: textOrUndefined(payload.expectedFinishDate) ?? row.recordedExpected,
         taskStatus: textOrUndefined(payload.status) ?? statuses[eventType],
       };
     }
@@ -1396,6 +1456,7 @@ function scheduleTaskToPrototypeTask(row: ScheduleTaskRow, owners: { productOwne
     calculatedFinish,
     latestFinish,
     expectedFinish,
+    recordedExpected: row.recordedExpected,
     actualStart,
     actualFinish,
     inferredFinish: textOrUndefined(row.inferredCompletionDate),
@@ -1988,6 +2049,7 @@ export function ProductGuidePrototype({
   currentUserName,
   currentUserRole,
   scheduleData,
+  initialFollow = false,
   formal = false,
 }: {
   currentUser: AuthUser;
@@ -1995,14 +2057,16 @@ export function ProductGuidePrototype({
   currentUserName: string;
   currentUserRole: string;
   scheduleData: ProductGuidePrototypeScheduleData;
+  initialFollow?: boolean;
   formal?: boolean;
 }) {
   const router = useRouter();
   const [refreshing, startRefresh] = useTransition();
   const [scope, setScope] = useState(canUseManagerOverride(currentUser.authRole) ? "team" : "mine");
+  const drafts = useTaskDrafts();
   const [deskSort, setDeskSort] = useState("due");
   const [lane, setLane] = useState<Lane>("ready");
-  const [activePage, setActivePage] = useState<PageKey>(formal ? "personal" : "workbench");
+  const [activePage, setActivePage] = useState<PageKey>(formal ? initialFollow ? "follow" : "personal" : "workbench");
   const [workbenchPage, setWorkbenchPage] = useState<WorkbenchPageKey>("task");
   const [activeTeam, setActiveTeam] = useState("");
   const [selectedProjectId, setSelectedProjectId] = useState("");
@@ -2137,7 +2201,7 @@ export function ProductGuidePrototype({
     <div className="min-h-screen bg-[#f4f6f8] text-slate-950">
       <div className="platform guide">
         <PlatformRail path="/product-guide" user={currentUser}>
-          {pages.map(({key,label,icon: Icon}) => (
+          {pages.filter(p => formal || p.key !== "follow").map(({key,label,icon: Icon}) => (
             <button type="button" key={key} aria-pressed={activePage === key} onClick={() => setActivePage(key)}>
               <Icon size={16}/>{label}
             </button>
@@ -2165,10 +2229,27 @@ export function ProductGuidePrototype({
             </div>
           </header>
           <nav aria-label="产品组页面" className="guide-tabs">
-            {pages.map(({key,label}) => <button type="button" key={key} aria-pressed={activePage === key}
+            {pages.filter(p => formal || p.key !== "follow").map(({key,label}) => <button type="button" key={key} aria-pressed={activePage === key}
               onClick={() => setActivePage(key)}>{label.replace("本周工作指引","本周指引")}</button>)}
           </nav>
 
+          {drafts.count > 0 && <details className="my-3 rounded-lg border border-amber-200 bg-amber-50 p-3 text-sm text-amber-950">
+            <summary className="font-semibold">有 {drafts.count} 个任务尚未提交 · 仅在当前产品组页面保留输入</summary>
+            <p className="my-2">可切换任务后继续填写。刷新、退出或离开产品组会丢失输入。选择下方任务会清除项目筛选。</p>
+            <div className="flex flex-wrap gap-2">
+              {Object.keys(drafts.edits).map(key => {
+                const pos = key.lastIndexOf(":");
+                const project = projects.find(p => p.id === key.slice(0,pos));
+                const task = project?.tasks.find(t => t.no === Number(key.slice(pos+1)));
+                return project && task ? <button key={key} type="button" className="action-quiet" onClick={() => {
+                  setActiveTeam(""); setRiskOnly(false); setSearch(""); openTask(project.id,task.no);
+                }}>{project.name} · #{task.no} {task.name}</button>
+                  : <button type="button" key={key} className="action-quiet" onClick={() => {
+                    if (window.confirm("该任务已不在当前项目中，放弃未提交的输入？")) drafts.clear(key);
+                  }}>清除已移出任务的输入</button>;
+              })}
+            </div>
+          </details>}
           <div className="mt-5">
             {!teamProjects.length ? (
               <div className="border-y border-slate-200 py-10 text-center text-sm text-slate-600" role="status">
@@ -2177,9 +2258,15 @@ export function ProductGuidePrototype({
                 ) : "暂无项目任务，请核对排期数据。"}
               </div>
             ) : activePage === "personal" ? (
-              <PersonalDesk projects={teamProjects} user={currentUser} open={openTask} scope={scope} setScope={setScope} lane={lane} setLane={setLane} sort={deskSort} setSort={setDeskSort} />
+              <>
+                {formal && <FollowNotice projects={teamProjects} today={todayDateOnly()} show={() => setActivePage("follow")} />}
+                <PersonalDesk projects={teamProjects} user={currentUser} open={openTask} scope={scope} setScope={setScope} lane={lane} setLane={setLane} sort={deskSort} setSort={setDeskSort} />
+              </>
+            ) : activePage === "follow" ? (
+              <FollowBoard projects={teamProjects} today={todayDateOnly()} open={openTask}/>
             ) : activePage === "workbench" ? (
               <WorkbenchPage
+                drafts={drafts}
                 refreshing={refreshing}
                 projects={teamProjects}
                 guideTasks={visibleGuideTasks}
@@ -2202,7 +2289,7 @@ export function ProductGuidePrototype({
             ) : null}
             {teamProjects.length > 0 && activePage === "plan" ? <MilestoneBoard mode="plan" months={boardMonths} milestones={boardMilestones} cards={teamProjectCards} onOpenProject={openProject} /> : null}
             {teamProjects.length > 0 && activePage === "forecast" ? <MilestoneBoard mode="forecast" months={boardMonths} milestones={boardMilestones} cards={teamProjectCards} onOpenProject={openProject} /> : null}
-            {teamProjects.length > 0 && activePage === "week" ? <WeekGuidePage tasks={visibleGuideTasks} projects={teamProjects} onOpenTask={openTask} /> : null}
+            {teamProjects.length > 0 && activePage === "week" ? <WeekGuidePage user={currentUser} tasks={visibleGuideTasks} projects={teamProjects} onOpenTask={openTask} /> : null}
             {teamProjects.length > 0 && activePage === "detail" ? <ProjectDetailPage project={selectedProject} setActivePage={setActivePage} onOpenTask={openTask} /> : null}
           </div>
         </main>
@@ -2211,6 +2298,7 @@ export function ProductGuidePrototype({
   );
 }
 function WorkbenchPage({
+  drafts,
   refreshing,
   projects,
   guideTasks,
@@ -2230,6 +2318,7 @@ function WorkbenchPage({
   onReturnMessageHandled,
   setActivePage,
 }: {
+  drafts: ReturnType<typeof useTaskDrafts>;
   refreshing: boolean;
   projects: PrototypeProject[];
   guideTasks: GuideTask[];
@@ -2250,7 +2339,6 @@ function WorkbenchPage({
   setActivePage: (page: PageKey) => void;
 }) {
   const [selectedApprovalMessageId, setSelectedApprovalMessageId] = useState("");
-  const [operationDraft, setOperationDraft] = useState<TaskOperationDraft>(() => defaultTaskOperationDraft("", emptyTask));
   const allVisibleTasks = projects
     .flatMap((project) => project.tasks.filter(isQueueTask).map((task) => ({ project, task })))
     .sort((a, b) => a.task.no - b.task.no);
@@ -2326,16 +2414,13 @@ function WorkbenchPage({
     reloadNotes((v) => v + 1);
   }
   const canManageOverride = canUseManagerOverride(currentUserRole);
-  const operationDraftKey = taskKey;
-  const activeDraft = operationDraft.taskKey === operationDraftKey ? operationDraft : defaultTaskOperationDraft(operationDraftKey, selectedTask);
+  const defaults = defaultTaskOperationDraft(taskKey, selectedTask);
+  const activeDraft = { ...defaults, ...drafts.edits[taskKey] };
   const activeStyleListProject = styleListContext?.project ?? selectedProject;
   const activeStyleListTask = styleListContext?.task ?? selectedTask;
   const activeStyleCompletion = styleListContext?.completionOptions ?? pendingStyleCompletion;
-  function updateOperationDraft(patch: Partial<Omit<TaskOperationDraft, "taskKey">>) {
-    setOperationDraft((current) => {
-      const base = current.taskKey === operationDraftKey ? current : defaultTaskOperationDraft(operationDraftKey, selectedTask);
-      return { ...base, ...patch };
-    });
+  function updateOperationDraft(patch: InputPatch) {
+    drafts.update(taskKey, patch, defaults);
   }
 
   function openStyleListModal(completionOptions?: TaskOperationOptions, context?: Pick<StyleListContext, "project" | "task" | "returnMessage">) {
@@ -2528,6 +2613,9 @@ function WorkbenchPage({
       const log = await executeIntegrationRequests(label, requests);
       setIntegrationLog(log);
       onTaskFactLog(log);
+      if (activeStyleCompletion && log.exchanges.some(e => e.ok && e.path.includes("task-fact-events"))) {
+        drafts.clear(activeStyleListProject.id + ":" + activeStyleListTask.no, ["actualStartDate","actualFinishDate","note","overrideReason"]);
+      }
       const styleSubmissionExchange = log.exchanges.find((exchange) => exchange.path.includes("/api/modeling/style-submissions"));
       if (styleSubmissionExchange?.ok) {
         onModelingStylesSubmitted(styleSummariesFromSubmissionResponse(activeStyleListProject, styleDraftRows, styleSubmissionExchange.response));
@@ -2582,6 +2670,9 @@ function WorkbenchPage({
     try {
       const requests = buildOperationRequests(selectedProject, selectedTask, operation, currentUserId, currentUserName, operationOptions);
       const log = await executeIntegrationRequests(operation.label, requests);
+      if (log.exchanges[0]?.ok) {
+        drafts.clear(taskKey, operation.label === "开始" ? ["actualStartDate", "note"] : ["actualStartDate","actualFinishDate","note"]);
+      }
       setIntegrationLog(log);
       onTaskFactLog(log);
     } finally {
@@ -2603,7 +2694,11 @@ function WorkbenchPage({
       ]);
       if (log.exchanges.some((e) => e.ok)) {
         reloadNotes((v) => v + 1);
-        if (action !== "expected-finish") updateOperationDraft({ note: "", materials: [] });
+        const submitted: Array<keyof InputPatch> = ["note"];
+        if (["expected-finish","block","unblock","submit-review"].includes(action)) submitted.push("expectedFinishDate");
+        if (action === "block") submitted.push("blockReason");
+        if (action === "submit-review") submitted.push("materials", "submittedAt", "feedbackDue", "reviewTarget");
+        drafts.clear(taskKey, submitted);
       }
       setIntegrationLog(log);
       onTaskFactLog(log);
@@ -2646,11 +2741,19 @@ function WorkbenchPage({
     try {
       const requests = buildOperationRequests(selectedProject, selectedTask, operation, currentUserId, currentUserName, operationOptions);
       const log = await executeIntegrationRequests(label, requests);
+      if (log.exchanges[0]?.ok) drafts.clear(taskKey, action === "start"
+        ? ["actualStartDate","note","overrideReason"] : ["actualStartDate","actualFinishDate","note","overrideReason"]);
       setIntegrationLog(log);
       onTaskFactLog(log);
     } finally {
       setRunningOperation("");
     }
+  }
+
+  function focusReviewForm() {
+    const input = document.getElementById("guide-review-target");
+    input?.focus({ preventScroll: true });
+    input?.scrollIntoView({ block: "center" });
   }
 
   const records = tab === "review" && (
@@ -2661,12 +2764,6 @@ function WorkbenchPage({
     }} onReply={canManageOverride && waitingReply ? (row) =>
       openReviewRecordModal({ label: "登记本版反馈", kind: "review", helper: "" }, row) : undefined} />
   );
-
-  function focusReviewForm() {
-    const input = document.getElementById("guide-review-target");
-    input?.focus({ preventScroll: true });
-    input?.scrollIntoView({ block: "center" });
-  }
 
   return (
     <div className="grid gap-3">
@@ -2762,7 +2859,7 @@ function WorkbenchPage({
                 </div>
                 <div className="mt-1 truncate text-xs text-slate-500">{project.name}</div>
                 <div className="mt-2 grid grid-cols-2 gap-2 text-xs">
-                  <InfoPair label="截止" value={task.ddl} />
+                  <InfoPair label="排期预计" value={task.ddl} />
                   <InfoPair label="延期线" value={task.delayLine} strong={task.risk === "risk" || task.risk === "delay"} />
                 </div>
               </button>
@@ -2784,12 +2881,16 @@ function WorkbenchPage({
             <div className="task-summary">
               <InfoPair label="负责人" value={selectedTask.owner} />
               <InfoPair label="当前状态" value={selectedTask.status} strong />
-              <InfoPair label="截止日期" value={selectedTask.ddl} />
-              <InfoPair label="预计完成" value={selectedTask.expectedFinish} />
+              <InfoPair label="排期预计完成" value={selectedTask.ddl} />
+              <InfoPair label="登记预计完成" value={selectedTask.recordedExpected || "未登记"} />
             </div>
+            <FollowButton target={{ projectId: selectedProject.id, taskNo: selectedTask.no,
+              label: selectedProject.name + " · #" + selectedTask.no + " " + selectedTask.name,
+              finished: !!selectedTask.actualFinish || /取消|停用/.test(selectedTask.status) }}/>
             <details key={taskKey} className="my-2 text-sm text-slate-600">
               <summary className="py-1 font-medium">排期与实际日期 · {selectedTask.milestone}</summary>
               <div className="mt-1 flex flex-wrap gap-x-5 gap-y-1">
+                <span>计划完成　{selectedTask.plannedFinish}</span>
                 <span>延期线　{selectedTask.delayLine}</span>
                 <span>实际开始　{selectedTask.actualStart || "—"}</span>
                 <span>实际完成　{selectedTask.actualFinish || "—"}</span>
@@ -2834,6 +2935,8 @@ function WorkbenchPage({
               )}
               {tab === "progress" && history && history.series.length > 0 &&
                 <section className="my-3 grid gap-2 text-sm"><StyleHistory series={history.series}/></section>}
+              {drafts.edits[taskKey] && <button type="button" className="my-1 py-2 text-sm font-medium text-teal-800"
+                onClick={() => { if (window.confirm("放弃该任务所有尚未提交的输入？")) drafts.clear(taskKey); }}>清除本任务未提交的输入</button>}
               <div className="task-fields">
                 {(tab === "progress" || tab === "manage") && (<label className="grid gap-1 text-xs font-medium text-slate-600">
                   实际开始（留空默认今天）
@@ -4189,7 +4292,7 @@ function PersonalDesk({ projects, user, open, scope, setScope, lane, setLane, so
             {scope.startsWith("owner:") && !owners.includes(scope.slice(6)) && <option value={scope}>{scope.slice(6)}</option>}
           </select>
           <select aria-label="任务排序" value={sort} onChange={(e) => setSort(e.target.value)}>
-            <option value="due">截止日优先</option><option value="project">按项目排列</option>
+            <option value="due">预计完成日优先</option><option value="project">按项目排列</option>
           </select>
         </div>
       </div>
@@ -4198,7 +4301,7 @@ function PersonalDesk({ projects, user, open, scope, setScope, lane, setLane, so
         <p>{scope === "mine" && !tasks.length ? "暂未找到分配给你的任务。" : "当前范围没有“" + laneNames[lane] + "”任务。"}</p>
         {scope !== "team" && <button className="action-quiet" onClick={() => setScope("team")}>查看全部成员</button>}
       </div> : <>
-        <div className="desk-labels desk-columns"><span>任务 / 所属项目</span><span>负责人</span><span>当前状态</span><span>截止日期</span><span>操作</span></div>
+        <div className="desk-labels desk-columns"><span>任务 / 所属项目</span><span>负责人</span><span>当前状态</span><span>排期预计完成</span><span>操作</span></div>
         {display.map(({project,task}) => {
           const next = { ready: isStartedStatus(task) ? "登记进度" : "登记开始", waiting: "记录影响", review: task.review?.feedback === "需修改" || task.review?.feedback === "不通过" ? "修改后补交" : "查看送审", hold: isPausedStatus(task.status) ? "查看暂停" : "处理阻塞", verify: "核实记录", future: "查看计划" }[lane];
           const due = parseDateText(task.ddl) && task.ddl <= today;
@@ -4211,7 +4314,7 @@ function PersonalDesk({ projects, user, open, scope, setScope, lane, setLane, so
               <div className="desk-owner">{task.owner}<p>{project.team}</p></div>
               <div className="desk-state"><span className="state-tag" data-state={task.status.includes("逾期") ? "delay" : lane}>{task.status}</span></div>
               <div className="desk-date" data-urgent={!!due}><span>{task.ddl}</span>
-                {due && <p>{task.ddl === today ? "今天截止" : "已过截止日"}</p>}</div>
+                {due && <p>{task.ddl === today ? "预计今天" : "已过预计日"}</p>}</div>
               <button className="desk-next" type="button" onClick={() => open(project.id,task.no)}>{next}<ArrowRight size={15}/></button>
             </div>
             {task.review && <div className="desk-reminder">{task.followUp || "审核方"} · {task.review.feedback ? "已反馈 · " + task.review.feedback : task.review.due ? "预计反馈 " + task.review.due + (task.review.due <= today ? " · 请跟进" : "") : "等待反馈"}</div>}
@@ -4226,20 +4329,49 @@ function PersonalDesk({ projects, user, open, scope, setScope, lane, setLane, so
   </div>;
 }
 
-function WeekGuidePage({ tasks, projects, onOpenTask }: { tasks: GuideTask[]; projects: PrototypeProject[]; onOpenTask: (projectId: string, taskNo: number) => void }) {
-  const unfinishedTasks = projects.flatMap((project) =>
-    project.tasks
-      .filter((task) => !isDoneStatus(task.status))
-      .map((task) => ({ project, task })),
-  );
+function WeekGuidePage({ tasks, projects, onOpenTask, user }: { user: AuthUser; tasks: GuideTask[]; projects: PrototypeProject[]; onOpenTask: (projectId: string, taskNo: number) => void }) {
+  const [filter, setFilter] = useState("all");
+  const [mine, setMine] = useState(!canUseManagerOverride(user.authRole));
+  const today = todayDateOnly();
+  const week = currentProductGuideWeekWindow();
+  const allTasks = projects.flatMap(project => project.tasks.map(task => ({ project, task })));
+  const byTask = new Map(allTasks.map(row => [row.project.id + ":" + row.task.no, row]));
+  const rows = tasks.flatMap(task => {
+    const source = byTask.get(task.projectId + ":" + task.taskNo);
+    if (!source) return [];
+    const { task: original, project } = source;
+    if (mine && !(original.assignedId ? original.assignedId === user.id : [user.id, user.name, user.loginName].includes(original.owner))) return [];
+    return [{ task, original, project, lane: laneOf(original, today) }];
+  });
+  const visible = rows.filter(row => filter === "all" || row.lane === filter);
+  const unfinishedTasks = allTasks.filter(({task}) => isQueueTask(task));
   const firstUnfinishedTask = unfinishedTasks[0];
 
   return (
     <div className="grid gap-3">
+      <section className="sheet p-4">
+        <div className="mb-3 flex flex-wrap items-center justify-between gap-2">
+          <h2 className="font-semibold">{week.startDate} 至 {week.endDate}</h2>
+          <button type="button" className="action-quiet" aria-pressed={mine} onClick={() => setMine(v => !v)}>只看我的</button>
+        </div>
+        <p className="mb-3 text-sm text-slate-600">保留本周原计划，按今天的前置、送审和阻塞情况筛选。延期线是最晚完成界限。</p>
+        <div className="follow-views">
+          {["all", ...Object.keys(laneNames)].map(key => {
+            const count = key === "all" ? rows.length : rows.filter(row => row.lane === key).length;
+            if (!count && key !== "all" && key !== filter && key !== "ready" && key !== "waiting") return null;
+            return <button type="button" key={key} aria-pressed={filter === key} onClick={() => setFilter(key)}>
+              {key === "all" ? "全部计划" : laneNames[key as Lane]} · {count}
+            </button>;
+          })}
+        </div>
+        {!visible.length && !!tasks.length && <p role="status" className="mt-3 text-sm text-slate-600">当前筛选没有周计划。
+          <button className="font-semibold text-teal-800" onClick={() => {setFilter("all"); setMine(false);}}>查看全部计划</button>
+        </p>}
+      </section>
       {tasks.length === 0 && unfinishedTasks.length > 0 ? (
         <section className="rounded-lg border border-amber-200 bg-amber-50 p-4 text-sm text-amber-900">
           <div className="font-semibold">当前项目组有未完成任务，但没有命中本周需完成、要推进或要开始。</div>
-          <div className="mt-1 text-xs">可以先进入工作台任务队列确认下一步；如果这里仍应出现事项，需要回看项目排期返回的 calculated 日期。</div>
+          <div className="mt-1 text-xs">可在任务队列查看其他日期的安排。</div>
           {firstUnfinishedTask ? (
             <button
               type="button"
@@ -4251,8 +4383,9 @@ function WeekGuidePage({ tasks, projects, onOpenTask }: { tasks: GuideTask[]; pr
           ) : null}
         </section>
       ) : null}
-      {Object.entries(bucketMeta).map(([bucket, meta]) => {
-        const bucketTasks = tasks.filter((task) => task.bucket === bucket);
+      {visible.length > 0 && Object.entries(bucketMeta).map(([bucket, meta]) => {
+        const bucketTasks = visible.filter(row => row.task.bucket === bucket);
+        if (!bucketTasks.length && (filter !== "all" || mine)) return null;
 
         return (
           <section key={bucket} className="rounded-lg border border-slate-200 bg-white p-4">
@@ -4265,19 +4398,19 @@ function WeekGuidePage({ tasks, projects, onOpenTask }: { tasks: GuideTask[]; pr
             </div>
             <div className="mt-3 grid gap-2">
               {bucketTasks.length === 0 ? <div className="rounded-lg border border-dashed border-slate-200 px-3 py-5 text-center text-sm text-slate-400">暂无事项</div> : null}
-              {bucketTasks.map((task) => {
-                const project = projects.find((item) => item.id === task.projectId);
-                const original = project?.tasks.find((item) => item.no === task.taskNo);
+              {bucketTasks.map(({ task, project, original, lane }) => {
                 return (
-                  <div key={task.projectId + task.taskNo} className="min-w-0">
-                  <button key={`${task.projectId}-${task.bucket}-${task.taskNo}`} type="button" onClick={() => onOpenTask(task.projectId, task.taskNo)} className="grid w-full grid-cols-[1fr_1.2fr_120px_140px_32px] items-center gap-3 rounded-lg border border-slate-200 px-3 py-2 text-left transition hover:bg-slate-50 max-lg:grid-cols-2 max-md:grid-cols-1">
-                    <InfoPair label="项目" value={project?.name ?? task.projectId} strong />
-                    <InfoPair label={original ? laneNames[laneOf(original, todayDateOnly())] + " · " + original.owner : "任务"} value={`#${task.taskNo} ${task.taskName}`} />
-                    <InfoPair label="DDL" value={task.ddl} />
-                    <InfoPair label="延期线" value={task.delayLine} />
-                    <ArrowRight size={16} className="text-slate-400" />
-                  </button>
-                  {project && original && <Dependencies project={project} task={original} open={onOpenTask} />}
+                  <div key={task.projectId + ":" + task.taskNo} className="week-row">
+                    <button type="button" onClick={() => onOpenTask(task.projectId, task.taskNo)}>
+                      <div><b>{project.name} · #{task.taskNo} {task.taskName}</b><p>{original.owner} · {original.status}</p></div>
+                      <span className="state-tag" data-state={lane}>{laneNames[lane]}</span>
+                      <div><p>排期预计完成</p>{task.ddl}</div>
+                      <div><p>延期线</p>{task.delayLine}</div>
+                      <ArrowRight size={16}/>
+                    </button>
+                    {original.recordedExpected && original.recordedExpected !== task.ddl &&
+                      <p className="mt-1 text-sm">登记预计完成 · {original.recordedExpected}</p>}
+                    <Dependencies project={project} task={original} open={onOpenTask} />
                   </div>
                 );
               })}
@@ -4367,9 +4500,9 @@ function ProjectDetailPage({ project, setActivePage, onOpenTask }: { project: Pr
               <div>负责人</div>
               <div>状态</div>
               <div>计划完成</div>
-              <div>预计完成</div>
+              <div>登记预计完成</div>
               <div>实际完成</div>
-              <div>DDL</div>
+              <div>排期预计完成</div>
               <div>延期线</div>
               <div>判断依据</div>
               <div />
@@ -4391,7 +4524,7 @@ function ProjectDetailPage({ project, setActivePage, onOpenTask }: { project: Pr
                   <div className="text-slate-600">{task.owner}</div>
                   <div><StatusPill status={task.status} risk={task.risk} /></div>
                   <div className="text-slate-600">{task.plannedFinish}</div>
-                  <div className="text-slate-600">{task.expectedFinish}</div>
+                  <div className="text-slate-600">{task.recordedExpected || "未登记"}</div>
                   <div className="text-slate-600">
                     {task.actualFinish ?? "未填"}
                     {!task.actualFinish && task.inferredFinish ? (

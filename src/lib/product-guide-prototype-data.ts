@@ -142,7 +142,7 @@ export async function getProductGuidePrototypeData() {
   const [facts, people, reviews] = await Promise.all([
     prisma.projectTask.findMany({
       where: { projectId: { in: ids } },
-      select: { projectId: true, taskNo: true, ownerId: true, blockReason: true, progressNote: true },
+      select: { projectId: true, taskNo: true, ownerId: true, blockReason: true, progressNote: true, expectedFinishDate: true },
     }),
     prisma.user.findMany({ select: { id: true, name: true } }),
     prisma.projectTaskFactEventLog.findMany({
@@ -180,6 +180,7 @@ export async function getProductGuidePrototypeData() {
       const fact = byTask.get(key(row));
       return {
         ...guideTask(row),
+        recordedExpected: formatDate(fact?.expectedFinishDate),
         assignedTo: fact?.ownerId ? person.get(fact.ownerId) ?? fact.ownerId : undefined,
         assignedId: fact?.ownerId && person.has(fact.ownerId) ? fact.ownerId : undefined,
         review: row.taskStatus.includes("送审") ? target.get(key(row)) : undefined,

@@ -102,7 +102,7 @@ async function records(request: Request) {
     });
   }
   const [entries, submissions] = await Promise.all([
-    prisma.guideTaskEntry.findMany({ where, orderBy, select: { id: true, kind: true, body: true, authorName: true, createdAt: true, requestId: true } }),
+    prisma.guideTaskEntry.findMany({ where: { ...where, kind: { not: "follow-up" } }, orderBy, select: { id: true, kind: true, body: true, authorName: true, createdAt: true, requestId: true } }),
     prisma.projectTaskFactEventLog.findMany({ where: review, orderBy, select: { id: true, operatorName: true, createdAt: true, payload: true } }),
   ]);
   return NextResponse.json({

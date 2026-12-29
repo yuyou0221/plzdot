@@ -33,3 +33,31 @@ export const required = new Set<Field>(["projectName", "licensorName", "ipName",
 export function blankValues(): Values {
   return Object.fromEntries(fields.map(([key]) => [key, ""])) as Values;
 }
+
+export type ProjectHistory = {
+  id: string;
+  action: string;
+  author: string;
+  reason: string;
+  time: string;
+  edits: { label: string; before: string; after: string }[];
+};
+
+export function compareEdits(base: Values, local: Values, current: Values) {
+  return fields.map(([key, label]) => {
+    const before = base[key];
+    const mine = local[key].trim();
+    const latest = current[key];
+    const conflict = before !== latest && before !== mine && mine !== latest;
+    return { key, label, before, mine, latest, conflict };
+  });
+}
+
+export function reapplyEdits(base: Values, local: Values, current: Values, decisions: Partial<Record<Field, "mine" | "latest">>) {
+  const next = { ...current };
+  for (const item of compareEdits(base, local, current)) {
+    if (item.conflict && !decisions[item.key]) throw new Error("请选择冲突字段的保留值。");
+    if (item.mine !== item.before && (!item.conflict || decisions[item.key] === "mine")) next[item.key] = item.mine;
+  }
+  return next;
+}
