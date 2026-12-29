@@ -205,6 +205,7 @@ export function ScheduleProjectImportPanel({ currentUser }: { currentUser: AuthU
     canImport &&
     (importMode === "merge" || canFullRefresh) &&
     !!preview &&
+    preview.summary.totalRows > 0 &&
     preview.summary.errorCount === 0 &&
     preview.summary.invalidRows === 0 &&
     preview.summary.conflictRows === 0 &&
@@ -359,6 +360,7 @@ export function ScheduleProjectImportPanel({ currentUser }: { currentUser: AuthU
       const result = (await response.json()) as ApplyResponse;
 
       if (!response.ok || !result.result) {
+        setPreviewToken(null);
         setTone("error");
         setMessage(result.message || "项目主数据导入失败。");
         return;
@@ -445,7 +447,7 @@ export function ScheduleProjectImportPanel({ currentUser }: { currentUser: AuthU
           <button
             type="button"
             onClick={applyImport}
-            disabled={!previewToken || !canImport || (importMode === "full-refresh" && !canFullRefresh) || isApplying || isLoading || isAnalyzing || !!applyResult}
+            disabled={!previewToken || !canApply || isApplying || isLoading || isAnalyzing || !!applyResult}
             className="inline-flex h-9 items-center justify-center gap-2 rounded-lg border border-emerald-200 bg-emerald-600 px-3 text-xs font-semibold text-white hover:bg-emerald-700 disabled:cursor-not-allowed disabled:border-slate-200 disabled:bg-slate-100 disabled:text-slate-400"
           >
             <Database size={14} />
@@ -548,10 +550,13 @@ export function ScheduleProjectImportPanel({ currentUser }: { currentUser: AuthU
             <SummaryTile label="重算排期" value={preview.summary.requiresRecalculation ? "需要" : "不需要"} />
           </div>
 
+          <p className="rounded-lg bg-slate-50 px-3 py-2 text-sm text-slate-700">
+            更新已有项目时，未提供的列和空白单元格保留原值。推迟计划上线请填写“延期原因”列。项目或任务标识冲突、实际起止日期倒置时整批暂停，请按行号修正后重新预览。
+          </p>
           {preview.globalIssues.length > 0 ? (
             <div className="grid gap-2">
               {preview.globalIssues.map((issue, index) => (
-                <div key={`${issue.severity}-${index}`} className={clsx("rounded-lg px-3 py-2 text-sm", issueToneClass[issue.severity])}>
+                <div key={`${issue.severity}-${index}`} className={clsx("rounded-lg break-all px-3 py-2 text-sm", issueToneClass[issue.severity])}>
                   {issue.message}
                 </div>
               ))}

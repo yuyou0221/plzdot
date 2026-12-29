@@ -9,6 +9,7 @@ type CreateProjectRequest = {
   licensorName?: string;
   ipName?: string;
   plannedLaunchDate?: string;
+  projectStartDate?: string;
   routeType?: string;
   projectTeamId?: string;
 };
@@ -29,6 +30,10 @@ export async function POST(request: Request) {
   const licensorName = normalizeRequiredText(payload.licensorName);
   const ipName = normalizeRequiredText(payload.ipName);
   const plannedLaunchDate = parseDateOnly(payload.plannedLaunchDate);
+  const projectStartDate = parseDateOnly(payload.projectStartDate);
+  if (!projectStartDate) {
+    return NextResponse.json({ ok: false, message: "请填写有效的项目启动日期，排期需要此日期。" }, { status: 400 });
+  }
 
   if (!projectName) {
     return NextResponse.json({ ok: false, message: "请填写项目名称。" }, { status: 400 });
@@ -53,6 +58,7 @@ export async function POST(request: Request) {
         licensorName,
         ipName,
         plannedLaunchDate,
+        projectStartDate,
         routeType: normalizeOptionalText(payload.routeType),
         projectTeamId: normalizeOptionalText(payload.projectTeamId),
         status: "进行中",
@@ -73,6 +79,7 @@ export async function POST(request: Request) {
       project: {
         ...project,
         plannedLaunchDate: formatDate(project.plannedLaunchDate),
+        projectStartDate: formatDate(projectStartDate),
       },
       message: `${project.projectName} 已新增。`,
     });
@@ -99,7 +106,7 @@ function normalizeOptionalText(value: string | undefined) {
 }
 
 function parseDateOnly(value: string | undefined) {
-  if (!value) {
+  if (typeof value !== "string" || !value) {
     return null;
   }
 

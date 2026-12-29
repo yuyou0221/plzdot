@@ -2,7 +2,7 @@ import "server-only";
 
 import { prisma } from "@/lib/db/prisma";
 import { excludeScheduleSimulationProjectsWhere } from "@/lib/schedule-simulation";
-import { defaultScheduleEnginePort, runAndPersistScheduleAnalysis } from "@/lib/schedule-engine/service";
+import { defaultScheduleEnginePort, publishOfficialSchedule } from "@/lib/schedule-engine/service";
 import { isCompletedTaskStatus } from "@/lib/schedule-domain/status";
 import { ingestProjectTaskFactEventWithTx, parseProjectTaskFactEvent } from "@/lib/schedule-task-fact-events-core";
 
@@ -36,22 +36,13 @@ export async function createOfficialScheduleRecalculation(input: {
   });
 
   try {
-    const analysis = await runAndPersistScheduleAnalysis(run.id);
-
-    await prisma.scheduleRun.update({
-      where: { id: run.id },
-      data: {
-        runStatus: "成功",
-        scriptName: analysis.engineName,
-        scriptVersion: analysis.engineVersion,
-      },
-    });
+    const payload = await publishOfficialSchedule(run.id);
 
     return {
       ok: true as const,
       scheduleRunId: run.id,
-      projectCount: analysis.payload.projectCount,
-      futureTaskCount: analysis.payload.futureTaskCount,
+      projectCount: payload.projectCount,
+      futureTaskCount: payload.futureTaskCount,
       message: "已完成正式排期重算。",
     };
   } catch (error) {

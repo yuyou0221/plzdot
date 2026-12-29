@@ -79,7 +79,10 @@ export async function POST(request: Request) {
     }
 
     const projectImportModeValue = projectImportMode(importType);
-    const result = await applyProjectMainImport(workbookPath, file.name, auth.user.name, { mode: projectImportModeValue });
+    const result = await applyProjectMainImport(workbookPath, file.name, auth.user.name, {
+      mode: projectImportModeValue,
+      previewToken: { id: validation.previewId, metadata: validation.metadata },
+    });
     const recalculation = await createOfficialScheduleRecalculation({
       runName: `导入重算 ${new Date().toLocaleString("zh-CN", { hour12: false })}`,
       runType: "导入重算",
@@ -87,8 +90,6 @@ export async function POST(request: Request) {
       sourceImportId: result.importId,
       createdBy: auth.user.id,
     });
-    await markImportPreviewTokenUsed(validation.previewId, validation.metadata);
-
     const taskRuleWarningText =
       result.taskRuleWarnings.length > 0 ? ` 任务规则有 ${result.taskRuleWarnings.length} 条只读校验提醒。` : "";
     const plannedLaunchAdjustmentText =

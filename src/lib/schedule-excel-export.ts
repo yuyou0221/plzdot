@@ -32,6 +32,7 @@ const projectHeaders = [
   "授权金比例",
   "是否需要三视图",
   "红蜡路线or手板路线",
+  "延期原因",
 ];
 
 const actualHeaders = [

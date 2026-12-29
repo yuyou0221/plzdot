@@ -1,6 +1,6 @@
 import { prisma } from "@/lib/db/prisma";
 import { syncApprovedModelingProgressToProjectTasks } from "@/lib/schedule-recalculation";
-import { defaultScheduleEnginePort, runAndPersistScheduleAnalysis } from "@/lib/schedule-engine/service";
+import { defaultScheduleEnginePort, publishOfficialSchedule } from "@/lib/schedule-engine/service";
 import {
   ingestProjectTaskFactEvent,
   type IngestResult,
@@ -56,16 +56,7 @@ export async function ingestTaskFactEventAndRecalculate(
   });
 
   try {
-    const analysis = await runAndPersistScheduleAnalysis(scheduleRun.id);
-
-    await prisma.scheduleRun.update({
-      where: { id: scheduleRun.id },
-      data: {
-        runStatus: "成功",
-        scriptName: analysis.engineName,
-        scriptVersion: analysis.engineVersion,
-      },
-    });
+    const payload = await publishOfficialSchedule(scheduleRun.id);
 
     return {
       ...ingestResult,
@@ -73,8 +64,8 @@ export async function ingestTaskFactEventAndRecalculate(
       recalculation: {
         ok: true,
         status: "success",
-        projectCount: analysis.payload.projectCount,
-        futureTaskCount: analysis.payload.futureTaskCount,
+        projectCount: payload.projectCount,
+        futureTaskCount: payload.futureTaskCount,
         message: "任务事实已接收，并已完成排期重算。",
       },
       message: "项目排期已接收任务事实事件，并已完成排期重算。",

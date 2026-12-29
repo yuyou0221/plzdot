@@ -94,6 +94,10 @@ type TaskResultRow = {
 };
 
 type ProjectTaskIdentityRow = {
+  status: string;
+  isBlocked: boolean;
+  actualFinishDate: Date | null;
+  blockReason: string | null;
   id: string;
   projectId: string;
   taskNo: number;
@@ -125,7 +129,6 @@ export async function getScheduleWorkbenchData(options: ScheduleWorkbenchOptions
       prisma.project.findMany({
         where: options.includeSimulationProjects ? undefined : excludeScheduleSimulationProjectsWhere(),
         orderBy: { plannedLaunchDate: "asc" },
-        take: 300,
       }),
       scheduleRunPromise,
     ]);
@@ -152,7 +155,7 @@ export async function getScheduleWorkbenchData(options: ScheduleWorkbenchOptions
       prisma.workTask.findMany({ where: { projectId: { in: projectIds } }, take: 300 }),
       prisma.projectTask.findMany({
         where: { projectId: { in: projectIds } },
-        select: { id: true, projectId: true, taskNo: true },
+        select: { id: true, projectId: true, taskNo: true, status: true, isBlocked: true, actualFinishDate: true, blockReason: true },
       }),
     ]);
 
@@ -180,9 +183,9 @@ export async function getScheduleWorkbenchData(options: ScheduleWorkbenchOptions
     const { months, initialMonth } = buildMonthTimeline(projectCards);
     const calendarMonths = buildPlanningCalendarMonths();
     const calendarProjects = buildCalendarProjects(scheduledProjects, resultByProjectId);
-    const actualProjectTaskIdByKey = buildProjectTaskIdentityMap(projectTasks);
+    const factByKey = buildProjectTaskIdentityMap(projectTasks);
     const scheduleTasks = includeTaskRows
-      ? buildScheduleTaskRows(taskResults, projectById, resultByProjectId, actualProjectTaskIdByKey)
+      ? buildScheduleTaskRows(taskResults, projectById, resultByProjectId, factByKey)
       : [];
     const projectDetails: Record<string, ProjectDetail> = {};
 
@@ -379,7 +382,7 @@ function buildScheduleTaskRows(
   taskResults: TaskResultRow[],
   projectById: Map<string, ProjectRow>,
   resultByProjectId: Map<string, ProjectResultRow>,
-  actualProjectTaskIdByKey: Map<string, string>,
+  factByKey: Map<string, ProjectTaskIdentityRow>,
 ): ScheduleTaskRow[] {
   return taskResults
     .map((row): ScheduleTaskRow => {
@@ -388,9 +391,14 @@ function buildScheduleTaskRows(
       const raw = rawTaskResult(row.rawResult);
       const riskLevel = toRiskLevel(row.riskLevel);
 
+      const fact = factByKey.get(projectTaskKey(row.projectId, row.taskNo));
+      // Forecast inference cannot close an explicitly paused, blocked or pending review.
+      const execution = fact && !fact.actualFinishDate
+        ? fact.isBlocked ? "阻塞" : ["阻塞", "暂停", "送审中", "已送审", "取消"].includes(fact.status) ? fact.status : undefined
+        : undefined;
       return {
         id: row.id,
-        projectTaskId: actualProjectTaskIdByKey.get(projectTaskKey(row.projectId, row.taskNo)),
+        projectTaskId: fact?.id,
         projectId: row.projectId,
         projectCode: rawText(raw.projectId) || project?.projectCode || row.projectId,
         projectName: project?.projectName ?? rawText(raw.projectName) ?? row.projectId,
@@ -404,12 +412,12 @@ function buildScheduleTaskRows(
         taskName: row.taskName,
         milestoneType: row.milestoneType || normalizeMilestone(row.milestoneType, row.taskNo) || "未分类",
         durationDays: rawNumber(raw.durationDays),
-        taskStatus: row.displayStatus ?? rawText(raw.taskStatus) ?? "未开始",
+        taskStatus: execution ?? row.displayStatus ?? rawText(raw.taskStatus) ?? "未开始",
         shouldStartLabel: booleanLabel(rawBoolean(raw.autoStarted)),
         missingActualPredecessorIds:
           rawText(raw.missingActualPredecessorIds) ?? jsonText(row.blockingPredecessorNames) ?? "",
         actualStartDate: rawDateText(raw.actualStartDate) ?? "",
-        actualFinishDate: rawDateText(raw.actualFinishDate) ?? "",
+        actualFinishDate: execution ? "" : rawDateText(raw.actualFinishDate) ?? "",
         expectedFinishDate: rawDateText(raw.expectedFinishDate) ?? formatDate(row.expectedFinishDate, ""),
         inferredCompletedLabel: booleanLabel(rawBoolean(raw.inferredCompleted)),
         inferredCompletionDate: rawDateText(raw.inferredCompletionDate) ?? "",
@@ -433,7 +441,7 @@ function buildScheduleTaskRows(
         warningWindowDays: rawNumber(raw.warningWindowDays) ?? row.remainingSafeDays ?? null,
         impactStatus: rawText(raw.impactStatus) ?? "",
         riskLevel,
-        riskText: row.riskLevel,
+        riskText: execution === "阻塞" && fact?.blockReason ? "阻塞原因：" + fact.blockReason : row.riskLevel,
         isBlockingLaunchLabel: booleanLabel(rawBoolean(raw.isBlockingLaunch)),
       };
     })
@@ -446,7 +454,7 @@ function buildScheduleTaskRows(
 }
 
 function buildProjectTaskIdentityMap(projectTasks: ProjectTaskIdentityRow[]) {
-  return new Map(projectTasks.map((task) => [projectTaskKey(task.projectId, task.taskNo), task.id]));
+  return new Map(projectTasks.map((task) => [projectTaskKey(task.projectId, task.taskNo), task]));
 }
 
 function projectTaskKey(projectId: string, taskNo: number) {

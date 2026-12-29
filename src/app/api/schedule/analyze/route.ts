@@ -2,8 +2,7 @@ import { NextResponse } from "next/server";
 import { requireApiRole } from "@/lib/auth/api";
 import { prisma } from "@/lib/db/prisma";
 import { shanghaiToday } from "@/lib/schedule-domain/business-date";
-import { officialScheduleRunWhere } from "@/lib/schedule-engine/official-runs";
-import { defaultScheduleEnginePort, runAndPersistScheduleAnalysis } from "@/lib/schedule-engine/service";
+import { defaultScheduleEnginePort, publishOfficialSchedule } from "@/lib/schedule-engine/service";
 
 export const runtime = "nodejs";
 
@@ -25,6 +24,10 @@ export async function POST(request: Request) {
     payload = {};
   }
 
+  if (payload?.projectIds !== undefined && (!Array.isArray(payload.projectIds) || payload.projectIds.length)) {
+    return NextResponse.json({ ok: false, message: "正式测算必须覆盖全部有效项目，不能只发布部分项目。" }, { status: 400 });
+  }
+
   const database = await checkWritableDatabase();
   if (!database.ok) {
     return NextResponse.json(
@@ -36,8 +39,8 @@ export async function POST(request: Request) {
     );
   }
 
+  let runId: string | undefined;
   try {
-    const calculatedAt = await nextScheduleCalculatedAt();
     const today = payload.today || shanghaiToday();
     const run = await prisma.scheduleRun.create({
       data: {
@@ -48,27 +51,15 @@ export async function POST(request: Request) {
         scriptVersion: defaultScheduleEnginePort.engineVersion,
         inputSnapshot: {
           source: payload.source ?? "manual",
-          projectIds: payload.projectIds ?? [],
+          projectIds: [],
           today,
         },
         runStatus: "进行中",
-        calculatedAt,
       },
     });
 
-    const analysis = await runAndPersistScheduleAnalysis(run.id, {
-      projectIds: payload.projectIds,
-      today,
-    });
-    const result = analysis.payload;
-
-    await prisma.scheduleRun.update({
-      where: { id: run.id },
-      data: {
-        runStatus: "成功",
-        calculatedAt,
-      },
-    });
+    runId = run.id;
+    const result = await publishOfficialSchedule(run.id, today);
 
     return NextResponse.json({
       ok: true,
@@ -78,6 +69,12 @@ export async function POST(request: Request) {
       message: "测算完成，已写入项目级结果、任务级结果、任务卡和提醒。",
     });
   } catch (error) {
+    if (runId) {
+      await prisma.scheduleRun.updateMany({
+        where: { id: runId, runStatus: "进行中" },
+        data: { runStatus: "失败", errorMessage: error instanceof Error ? error.message : "测算失败" },
+      });
+    }
     return NextResponse.json(
       {
         ok: false,
@@ -89,21 +86,6 @@ export async function POST(request: Request) {
       { status: 503 },
     );
   }
-}
-
-async function nextScheduleCalculatedAt() {
-  const latestSuccessfulRun = await prisma.scheduleRun.findFirst({
-    where: officialScheduleRunWhere(),
-    orderBy: { calculatedAt: "desc" },
-    select: { calculatedAt: true },
-  });
-  const now = new Date();
-
-  if (!latestSuccessfulRun || now.getTime() > latestSuccessfulRun.calculatedAt.getTime()) {
-    return now;
-  }
-
-  return new Date(latestSuccessfulRun.calculatedAt.getTime() + 1000);
 }
 
 function sourceImportIdFromPayload(source: string | undefined) {
