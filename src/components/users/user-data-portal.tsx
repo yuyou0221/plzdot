@@ -25,8 +25,7 @@ import {
   UsersRound,
 } from "lucide-react";
 import clsx from "clsx";
-import { AccountPanel } from "@/components/auth/account-panel";
-import { AppSideNav } from "@/components/layout/app-side-nav";
+import { PlatformRail } from "@/components/layout/platform-rail";
 import { authRoleOptions, type AuthUser } from "@/lib/auth/permissions";
 import type {
   UserDataMetric,
@@ -99,7 +98,7 @@ type ImportPreviewResponse = MutationResponse & {
 const viewMeta: Record<UserDataView, { title: string; subtitle: string; icon: ReactNode }> = {
   overview: {
     title: "用户数据",
-    subtitle: "人和组织主数据的入口：看状态、找人员、更新 Excel、检查模块读取结果。",
+    subtitle: "管理人员与组织，检查各模块使用的数据。",
     icon: <Database size={18} />,
   },
   import: {
@@ -423,29 +422,15 @@ export function UserDataPortal({
 
   return (
     <div className="min-h-screen bg-[#f3f6f8] text-slate-950">
-      <div className="grid min-h-screen grid-cols-[250px_minmax(0,1fr)] max-xl:grid-cols-1">
-        <aside className="border-r border-slate-200 bg-white px-4 py-5 max-xl:border-b max-xl:border-r-0">
-          <div className="border-b border-slate-200 pb-5">
-            <div className="text-lg font-semibold">项目经营管理中台</div>
-            <div className="mt-2 text-sm leading-6 text-slate-500">P0 工程版 · 当前数据源：{data.sourceLabel}</div>
-          </div>
-
-          <AppSideNav currentPath="/users" currentUser={currentUser} />
-
-          <div className="mt-5 border-t border-slate-200 pt-5">
-            <div className="px-2 text-xs font-semibold uppercase tracking-wide text-slate-400">用户数据</div>
-            <nav className="mt-2 grid gap-1">
-              {userDataNavItems.filter((item) => item.view !== "audit" || data.viewer.isLevelZero).map((item) => (
-                <UserDataNavLink key={item.view} href={item.href} active={isActiveUserDataPath(pathname, item.href)} icon={item.icon} label={item.label} />
-              ))}
-            </nav>
-          </div>
-
-          <AccountPanel currentUser={currentUser} />
-        </aside>
+      <div className="platform users">
+        <PlatformRail path="/users" user={currentUser}>
+          {userDataNavItems.filter((item) => item.view !== "audit" || data.viewer.isLevelZero).map((item) => (
+            <UserDataNavLink key={item.view} href={item.href} active={isActiveUserDataPath(pathname, item.href)} icon={item.icon} label={item.label} />
+          ))}
+        </PlatformRail>
 
         <main className="min-w-0 px-6 py-5 max-md:px-4">
-          <header className="flex flex-wrap items-start justify-between gap-4">
+          <header className="page-head">
             <div className="min-w-0">
               <div className="flex flex-wrap items-center gap-2 text-sm font-medium text-slate-500">
                 <Pill icon={<Database size={14} />} label={data.sourceLabel} />
@@ -508,7 +493,7 @@ export function UserDataPortal({
           </section>
         ) : null}
 
-        <section className="grid grid-cols-5 gap-3 max-2xl:grid-cols-3 max-lg:grid-cols-2 max-sm:grid-cols-1">
+        <section className="user-stats grid grid-cols-5 gap-3 max-2xl:grid-cols-3 max-lg:grid-cols-2">
           {data.metrics.map((metric) => (
             <MetricCard key={metric.label} metric={metric} />
           ))}

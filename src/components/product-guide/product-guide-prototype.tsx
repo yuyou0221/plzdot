@@ -3,6 +3,7 @@
 import { useEffect, useMemo, useState, useTransition } from "react";
 import { useRouter } from "next/navigation";
 import {
+  CirclePause, FileQuestion, GitPullRequest, Send, SlidersHorizontal,
   AlertTriangle,
   ArrowRight,
   Bell,
@@ -18,7 +19,7 @@ import {
   X,
 } from "lucide-react";
 import clsx from "clsx";
-import { AppSideNav } from "@/components/layout/app-side-nav";
+import { PlatformRail } from "@/components/layout/platform-rail";
 import type { AuthUser } from "@/lib/auth/permissions";
 import { classifyProductGuideWeeklyTask, currentProductGuideWeekWindow } from "@/lib/product-guide-weekly-work";
 import type { ProductGuideStyleSummary } from "@/lib/product-guide-types";
@@ -326,7 +327,7 @@ const riskClass: Record<RiskLevel, string> = {
   doneLate: "border-emerald-700 bg-emerald-700 text-white",
   normal: "border-slate-200 bg-white text-slate-900",
   risk: "border-amber-300 bg-amber-100 text-amber-950",
-  delay: "border-rose-500 bg-rose-500 text-white",
+  delay: "border-rose-200 bg-rose-50 text-rose-800",
 };
 
 const pages: Array<{ key: PageKey; label: string; icon: typeof Gauge }> = [
@@ -1998,6 +1999,9 @@ export function ProductGuidePrototype({
 }) {
   const router = useRouter();
   const [refreshing, startRefresh] = useTransition();
+  const [scope, setScope] = useState(canUseManagerOverride(currentUser.authRole) ? "team" : "mine");
+  const [deskSort, setDeskSort] = useState("due");
+  const [lane, setLane] = useState<Lane>("ready");
   const [activePage, setActivePage] = useState<PageKey>(formal ? "personal" : "workbench");
   const [workbenchPage, setWorkbenchPage] = useState<WorkbenchPageKey>("task");
   const [activeTeam, setActiveTeam] = useState("");
@@ -2100,6 +2104,11 @@ export function ProductGuidePrototype({
     setSelectedTaskNo(taskNo);
     setWorkbenchPage("task");
     setActivePage("workbench");
+    window.requestAnimationFrame(() => {
+      const summary = document.getElementById("active-task");
+      summary?.focus({ preventScroll: true });
+      summary?.scrollIntoView({ block: window.matchMedia("(max-width: 1000px)").matches ? "start" : "nearest" });
+    });
   }
 
   function mergeSubmittedStyles(styles: ProductGuideStyleSummary[]) {
@@ -2126,81 +2135,39 @@ export function ProductGuidePrototype({
 
   return (
     <div className="min-h-screen bg-[#f4f6f8] text-slate-950">
-      <div className="grid min-h-screen grid-cols-[232px_minmax(0,1fr)] max-lg:grid-cols-1">
-        <aside className="min-w-0 border-r border-slate-200 bg-white px-4 py-5 max-lg:border-b max-lg:border-r-0 max-lg:py-2">
-          <div className="border-b border-slate-200 pb-4 max-lg:hidden">
-            <div className="text-lg font-semibold">产品组工作指引</div>
-            <div className="mt-1 text-sm text-slate-500">{formal ? currentUserName : `五页原型 · ${currentUserName}`}</div>
-          </div>
-          <div className="flex gap-1 overflow-x-auto lg:mt-4 lg:grid lg:gap-2">
-            {pages.map((page) => {
-              const Icon = page.icon;
-
-              return (
-                <button
-                  key={page.key}
-                  type="button"
-                  onClick={() => setActivePage(page.key)}
-                  className={clsx(
-                    "flex h-10 shrink-0 items-center gap-2 rounded-lg px-3 text-sm font-semibold transition",
-                    activePage === page.key ? "bg-rose-50 text-rose-700" : "text-slate-600 hover:bg-slate-50",
-                  )}
-                >
-                  <Icon size={16} className="max-lg:hidden" />
-                  {page.label}
-                </button>
-              );
-            })}
-          </div>
-          <div className="lg:mt-5 lg:border-t lg:border-slate-200 lg:pt-4">
-            <div className="mb-2 px-1 text-xs font-medium text-slate-500 max-lg:hidden">其他模块</div>
-            <AppSideNav currentPath="/product-guide" currentUser={currentUser} />
-          </div>
-          <div className="mt-2 rounded-lg border-slate-200 max-lg:flex max-lg:items-center max-lg:gap-3 lg:mt-5 lg:border lg:p-3">
-            <div className="text-xs font-medium text-slate-500">项目组</div>
-            <select
-              value={effectiveTeam}
-              aria-label="项目组"
-              onChange={(event) => { setActiveTeam(event.target.value); setSelectedProjectId(""); setSelectedTaskNo(0); }}
-              className="h-9 flex-1 rounded-md border border-slate-200 bg-white px-2 text-sm font-semibold text-slate-800 outline-none focus:border-rose-300 focus:ring-2 focus:ring-rose-100 lg:mt-2 lg:w-full"
-            >
-              {(teamOptions.length > 0 ? teamOptions : ["无任务"]).map((team) => (
-                <option key={team}>{team}</option>
-              ))}
-            </select>
-          </div>
-        </aside>
+      <div className="platform guide">
+        <PlatformRail path="/product-guide" user={currentUser}>
+          {pages.map(({key,label,icon: Icon}) => (
+            <button type="button" key={key} aria-pressed={activePage === key} onClick={() => setActivePage(key)}>
+              <Icon size={16}/>{label}
+            </button>
+          ))}
+        </PlatformRail>
 
         <main className="min-w-0 px-6 py-5 max-md:px-4">
-          <header className="flex flex-wrap items-center justify-between gap-3">
+          <header className="page-head">
             <div>
-              <h1 className="text-2xl font-semibold tracking-tight">{pages.find((page) => page.key === activePage)?.label}</h1>
-              <div className="mt-1 text-sm text-slate-500" role="status">{effectiveTeam} / {teamProjects.length} 个项目 / {refreshing ? "正在同步最新排期…" : scheduleData.sourceLabel}</div>
+              <h1>{pages.find((page) => page.key === activePage)?.label}</h1>
+              <p role="status">{refreshing ? "正在同步最新排期…" : `${todayDateOnly()}　·　${teamProjects.length} 个项目`}</p>
             </div>
-            <div className="flex flex-wrap items-center gap-2">
-              <label className="relative">
-                <Search className="pointer-events-none absolute left-2.5 top-2.5 text-slate-400" size={15} />
-                <input
-                  value={search}
-                  onChange={(event) => setSearch(event.target.value)}
-                  type="search"
-                  aria-label="搜索产品组项目"
-                  placeholder="搜索项目名称、编号或 IP"
-                  className="h-9 w-56 rounded-lg border border-slate-200 bg-white pl-8 pr-3 text-sm outline-none focus:border-rose-300 focus:ring-2 focus:ring-rose-100"
-                />
+            <div className="control-bar guide-filter">
+              <label className="control-search"><Search size={17}/>
+                <input value={search} onChange={(event) => setSearch(event.target.value)}
+                  type="search" aria-label="搜索产品组项目" placeholder="搜项目、编号或 IP"/>
               </label>
-              <button
-                type="button"
-                onClick={() => setRiskOnly((value) => !value)}
-                className={clsx(
-                  "h-9 rounded-lg border px-3 text-sm font-semibold",
-                  riskOnly ? "border-rose-200 bg-rose-50 text-rose-700" : "border-slate-200 bg-white text-slate-600",
-                )}
-              >
-                只看风险
+              <select value={effectiveTeam} aria-label="项目组"
+                onChange={(event) => { setActiveTeam(event.target.value); setSelectedProjectId(""); setSelectedTaskNo(0); }}>
+                {teamOptions.map((team) => <option key={team}>{team}</option>)}
+              </select>
+              <button type="button" aria-pressed={riskOnly} onClick={() => setRiskOnly((value) => !value)} className="action-quiet">
+                <SlidersHorizontal size={16}/>只看风险
               </button>
             </div>
           </header>
+          <nav aria-label="产品组页面" className="guide-tabs">
+            {pages.map(({key,label}) => <button type="button" key={key} aria-pressed={activePage === key}
+              onClick={() => setActivePage(key)}>{label.replace("本周工作指引","本周指引")}</button>)}
+          </nav>
 
           <div className="mt-5">
             {!teamProjects.length ? (
@@ -2210,7 +2177,7 @@ export function ProductGuidePrototype({
                 ) : "暂无项目任务，请核对排期数据。"}
               </div>
             ) : activePage === "personal" ? (
-              <PersonalDesk projects={teamProjects} user={currentUser} open={openTask} />
+              <PersonalDesk projects={teamProjects} user={currentUser} open={openTask} scope={scope} setScope={setScope} lane={lane} setLane={setLane} sort={deskSort} setSort={setDeskSort} />
             ) : activePage === "workbench" ? (
               <WorkbenchPage
                 refreshing={refreshing}
@@ -2297,6 +2264,16 @@ function WorkbenchPage({
   const [runningOperation, setRunningOperation] = useState("");
   const [lastOperation, setLastOperation] = useState<{ key: string; log: IntegrationLog } | null>(null);
   const taskKey = `${selectedProject.id}:${selectedTask.no}`;
+  const [showQueue, setShowQueue] = useState(false);
+  const [queueSearch, setQueueSearch] = useState("");
+  const queue = allVisibleTasks.filter(({ task, project }) =>
+    [task.name, "#" + task.no, project.name, project.code, task.owner]
+      .some(value => value?.toLowerCase().includes(queueSearch.trim().toLowerCase())));
+  const [sectionPick, setSectionPick] = useState<{ key: string; tab: string }>();
+  const tab = sectionPick?.key === taskKey ? sectionPick.tab
+    : selectedTask.status.includes("送审") ? "review"
+    : isBlockedStatus(selectedTask.status) || isPausedStatus(selectedTask.status) ? "hold"
+    : "progress";
   const integrationLog = lastOperation?.key === taskKey ? lastOperation.log : null;
   function setIntegrationLog(log: IntegrationLog) {
     setLastOperation({ key: taskKey, log });
@@ -2676,17 +2653,30 @@ function WorkbenchPage({
     }
   }
 
+  const records = tab === "review" && (
+    <RecordHistory history={history} onUse={(row) => {
+      updateOperationDraft({ reviewTarget: row.reviewTarget, submittedAt: row.submittedAt,
+        note: row.feedbackContent, materials: row.attachmentUrls, feedbackDue: row.expectedFeedbackDate });
+      focusReviewForm();
+    }} onReply={canManageOverride && waitingReply ? (row) =>
+      openReviewRecordModal({ label: "登记本版反馈", kind: "review", helper: "" }, row) : undefined} />
+  );
+
+  function focusReviewForm() {
+    const input = document.getElementById("guide-review-target");
+    input?.focus({ preventScroll: true });
+    input?.scrollIntoView({ block: "center" });
+  }
+
   return (
     <div className="grid gap-3">
       <section className="flex flex-wrap items-center justify-between gap-3 rounded-lg border border-slate-200 bg-white p-3">
-        <div>
-          <h2 className="text-base font-semibold">工作台</h2>
-        </div>
-        <div className="inline-grid grid-cols-3 rounded-lg border border-slate-200 bg-slate-50 p-1">
+        <button type="button" className="text-sm font-semibold text-teal-800" onClick={() => { setActivePage("personal"); window.scrollTo(0,0); }}>← 返回我的工作</button>
+        <div className="task-tabs inline-grid grid-cols-3 rounded-lg border border-slate-200 bg-slate-50 p-1">
           <button
             type="button"
             onClick={() => setWorkbenchPage("task")}
-            className={clsx("inline-flex h-8 items-center justify-center gap-1.5 rounded-md px-3 text-sm font-semibold", workbenchPage === "task" ? "bg-white text-rose-700 shadow-sm" : "text-slate-600")}
+            className={clsx("inline-flex h-8 items-center justify-center gap-1.5 rounded-md px-3 text-sm font-semibold", workbenchPage === "task" ? "bg-white text-teal-800 shadow-sm" : "text-slate-600")}
           >
             <ListChecks size={15} />
             任务处理
@@ -2694,7 +2684,7 @@ function WorkbenchPage({
           <button
             type="button"
             onClick={() => setWorkbenchPage("messages")}
-            className={clsx("inline-flex h-8 items-center justify-center gap-1.5 rounded-md px-3 text-sm font-semibold", workbenchPage === "messages" ? "bg-white text-rose-700 shadow-sm" : "text-slate-600")}
+            className={clsx("inline-flex h-8 items-center justify-center gap-1.5 rounded-md px-3 text-sm font-semibold", workbenchPage === "messages" ? "bg-white text-teal-800 shadow-sm" : "text-slate-600")}
           >
             <Bell size={15} />
             消息提醒
@@ -2703,7 +2693,7 @@ function WorkbenchPage({
           <button
             type="button"
             onClick={() => setWorkbenchPage("approval")}
-            className={clsx("inline-flex h-8 items-center justify-center gap-1.5 rounded-md px-3 text-sm font-semibold", workbenchPage === "approval" ? "bg-white text-rose-700 shadow-sm" : "text-slate-600")}
+            className={clsx("inline-flex h-8 items-center justify-center gap-1.5 rounded-md px-3 text-sm font-semibold", workbenchPage === "approval" ? "bg-white text-teal-800 shadow-sm" : "text-slate-600")}
           >
             <FileText size={15} />
             审批中心
@@ -2735,40 +2725,44 @@ function WorkbenchPage({
         />
       ) : (
         <>
-      <section className="grid grid-cols-[320px_minmax(0,1fr)] gap-3 max-xl:grid-cols-1">
+      <button type="button" className="queue-switch action-quiet" aria-expanded={showQueue}
+        onClick={() => setShowQueue((v) => !v)}>{showQueue ? "收起任务队列" : "切换任务 · " + allVisibleTasks.length + " 项"}</button>
+      <section className={clsx("task-split", showQueue && "open")}>
         <div className="rounded-lg border border-slate-200 bg-white p-3">
           <div className="flex items-center justify-between gap-2">
             <div>
               <h2 className="text-base font-semibold">任务队列</h2>
-              <div className="mt-1 text-xs text-slate-500">来源：项目排期任务清单</div>
+              <div className="mt-1 text-xs text-slate-500">{allVisibleTasks.length} 项未完成</div>
             </div>
-            <button type="button" onClick={() => setActivePage("week")} className="text-xs font-semibold text-rose-700">
+            <button type="button" onClick={() => setActivePage("week")} className="text-xs font-semibold text-teal-800">
               本周指引
             </button>
           </div>
-          <div className="mt-3 grid max-h-[520px] gap-2 overflow-auto pr-1 max-xl:max-h-48">
-            {allVisibleTasks.length === 0 ? (
+          <input className="mt-3 h-10 w-full rounded-lg border border-slate-200 px-3 text-sm" type="search"
+            placeholder="项目、任务或负责人" aria-label="搜索任务队列" value={queueSearch} onChange={(e) => setQueueSearch(e.target.value)}/>
+          <div className="mt-3 grid gap-2 overflow-auto pr-1">
+            {queue.length === 0 ? (
               <div className="rounded-lg border border-dashed border-slate-200 px-3 py-8 text-center text-sm text-slate-400">
-                当前项目组没有未完成任务
+                {queueSearch ? "未找到匹配的任务" : "当前项目组没有未完成任务"}
               </div>
             ) : null}
-            {allVisibleTasks.map(({ project, task }) => (
+            {queue.map(({ project, task }) => (
               <button
                 key={`${project.id}-${task.no}`}
                 type="button"
-                onClick={() => onOpenTask(project.id, task.no)}
+                onClick={() => { setShowQueue(false); onOpenTask(project.id, task.no); }}
                 className={clsx(
                   "rounded-lg border px-3 py-2 text-left transition hover:bg-slate-50",
-                  selectedProject.id === project.id && selectedTask.no === task.no ? "border-rose-200 bg-rose-50" : "border-slate-200 bg-white",
+                  selectedProject.id === project.id && selectedTask.no === task.no ? "border-teal-600 bg-teal-50" : "border-slate-200 bg-white",
                 )}
               >
                 <div className="flex items-center justify-between gap-2">
-                  <span className="truncate text-sm font-semibold">#{task.no} {task.name}</span>
+                  <span className="text-sm font-semibold">#{task.no} {task.name}</span>
                   <StatusPill status={task.status} risk={task.risk} />
                 </div>
                 <div className="mt-1 truncate text-xs text-slate-500">{project.name}</div>
                 <div className="mt-2 grid grid-cols-2 gap-2 text-xs">
-                  <InfoPair label="DDL" value={task.ddl} />
+                  <InfoPair label="截止" value={task.ddl} />
                   <InfoPair label="延期线" value={task.delayLine} strong={task.risk === "risk" || task.risk === "delay"} />
                 </div>
               </button>
@@ -2776,60 +2770,81 @@ function WorkbenchPage({
           </div>
         </div>
 
-        <div className="grid gap-3">
-          <section className="rounded-lg border border-slate-200 bg-white p-4">
+        <div className="grid min-w-0 gap-3">
+          <section id="active-task" tabIndex={-1} className="sheet scroll-mt-16 p-4 outline-none">
             <div className="flex flex-wrap items-start justify-between gap-3">
               <div>
-                <div className="text-xs font-semibold text-rose-700">{selectedProject.code} / {selectedProject.name}</div>
+                <div className="text-xs font-semibold text-teal-800">{selectedProject.code} / {selectedProject.name}</div>
                 <h2 className="mt-1 text-xl font-semibold">#{selectedTask.no} {selectedTask.name}</h2>
               </div>
               <button type="button" onClick={() => onOpenProject(selectedProject.id)} className="h-9 rounded-lg border border-slate-200 bg-white px-3 text-sm font-semibold text-slate-700 hover:bg-slate-50">
                 查看项目明细
               </button>
             </div>
-            <div className="mt-4 grid grid-cols-4 gap-2 max-md:grid-cols-2">
-              <Metric label="里程碑" value={selectedTask.milestone} />
-              <Metric label="负责人" value={selectedTask.owner} />
-              <Metric label="当前状态" value={selectedTask.status} />
-              <Metric label="DDL" value={selectedTask.ddl} />
-              <Metric label="延期线" value={selectedTask.delayLine} />
-              <Metric label="预计完成" value={selectedTask.expectedFinish} />
-              <Metric label="实际开始" value={selectedTask.actualStart ?? "-"} />
+            <div className="task-summary">
+              <InfoPair label="负责人" value={selectedTask.owner} />
+              <InfoPair label="当前状态" value={selectedTask.status} strong />
+              <InfoPair label="截止日期" value={selectedTask.ddl} />
+              <InfoPair label="预计完成" value={selectedTask.expectedFinish} />
             </div>
-            <div className="mt-3 rounded-lg border border-amber-200 bg-amber-50 px-3 py-2 text-sm text-amber-950">{selectedTask.reason}</div>
+            <details key={taskKey} className="my-2 text-sm text-slate-600">
+              <summary className="py-1 font-medium">排期与实际日期 · {selectedTask.milestone}</summary>
+              <div className="mt-1 flex flex-wrap gap-x-5 gap-y-1">
+                <span>延期线　{selectedTask.delayLine}</span>
+                <span>实际开始　{selectedTask.actualStart || "—"}</span>
+                <span>实际完成　{selectedTask.actualFinish || "—"}</span>
+              </div>
+            </details>
+            {selectedTask.reason && selectedTask.reason !== "-" && <p className="text-sm text-amber-800">
+              排期提示 · {selectedTask.reason}{selectedTask.delayLine && selectedTask.delayLine !== "-" ? "　延期线 " + selectedTask.delayLine : ""}
+            </p>}
             {selectedTask.missingPredecessors.length > 0 ? (
               <div className="mt-2 rounded-lg border border-rose-200 bg-rose-50 px-3 py-2 text-sm text-rose-950">
                 前置未完成，普通开始和完成已禁用。
                 <Dependencies project={selectedProject} task={selectedTask} open={onOpenTask} />
               </div>
             ) : (
-              <div className="mt-2 rounded-lg border border-emerald-200 bg-emerald-50 px-3 py-2 text-sm text-emerald-950">
-                前置任务已满足，可以按当前任务状态处理。
+              <div className="mt-1 text-sm text-teal-800">
+                ✓ 前置任务已满足
               </div>
             )}
           </section>
 
           <fieldset className="min-w-0" disabled={refreshing || Boolean(runningOperation)} aria-busy={refreshing || Boolean(runningOperation)}>
             <div className="rounded-lg border border-slate-200 bg-white p-4">
-              <div className="flex flex-wrap items-center justify-between gap-2">
-                <div>
-                  <h3 className="text-base font-semibold">任务操作</h3>
-                </div>
+              <div className={clsx("task-sections", !canManageOverride && "member")} role="group" aria-label="任务操作">
+                {[
+                  ["progress","进度登记"], ["hold","阻塞与暂停"], ["review","附件与送审"],
+                  ...(canManageOverride ? [["manage","管理补录"]] : []),
+                ].map(([key,label]) => <button type="button" key={key} aria-pressed={tab === key}
+                  onClick={() => setSectionPick({key:taskKey, tab:key})}>{label}</button>)}
               </div>
               {selectedTask.followUp && <p className="mb-2 break-all text-sm text-amber-800">当前跟进 · {selectedTask.followUp}</p>}
               {selectedTask.inferredFinish && !selectedTask.actualFinish && <p className="text-sm text-amber-800">排期推断 {selectedTask.inferredFinish}，实际完成日期待核实。</p>}
               <OperationFeedback log={integrationLog} runningOperation={runningOperation} />
-              <div className="mt-3 grid grid-cols-2 gap-2 max-md:grid-cols-1">
-                <label className="grid gap-1 text-xs font-medium text-slate-600">
-                  实际开始（开始为空默认今天，补录可选）
+              {tab === "review" && latestReview && (
+                <div className="review-summary">
+                  <div className="flex flex-wrap items-center justify-between gap-2">
+                    <span className="text-sm font-semibold">{waitingReply ? "正在等待反馈" : "已有送审记录"}</span>
+                    <button type="button" className="action-quiet" onClick={focusReviewForm}>跳到送审表单 ↓</button>
+                  </div>
+                  {records}
+                  <h4 className="mt-5 border-t border-slate-200 pt-4 font-semibold">送审表单</h4>
+                </div>
+              )}
+              {tab === "progress" && history && history.series.length > 0 &&
+                <section className="my-3 grid gap-2 text-sm"><StyleHistory series={history.series}/></section>}
+              <div className="task-fields">
+                {(tab === "progress" || tab === "manage") && (<label className="grid gap-1 text-xs font-medium text-slate-600">
+                  实际开始（留空默认今天）
                   <input
                     type="date"
                     value={activeDraft.actualStartDate}
                     onChange={(event) => updateOperationDraft({ actualStartDate: event.target.value })}
                     className="h-9 rounded-lg border border-slate-200 bg-white px-2 text-sm text-slate-800 outline-none focus:border-rose-300 focus:ring-2 focus:ring-rose-100"
                   />
-                </label>
-                <label className="grid gap-1 text-xs font-medium text-slate-600">
+                </label>)}
+                {(tab === "progress" || tab === "manage") && (<label className="grid gap-1 text-xs font-medium text-slate-600">
                   实际完成
                   <input
                     type="date"
@@ -2837,53 +2852,8 @@ function WorkbenchPage({
                     onChange={(event) => updateOperationDraft({ actualFinishDate: event.target.value })}
                     className="h-9 rounded-lg border border-slate-200 bg-white px-2 text-sm text-slate-800 outline-none focus:border-rose-300 focus:ring-2 focus:ring-rose-100"
                   />
-                </label>
-                <label className="grid gap-1 text-xs font-medium text-slate-600">
-                  预计完成
-                  <input
-                    type="date"
-                    value={activeDraft.expectedFinishDate}
-                    onChange={(event) => updateOperationDraft({ expectedFinishDate: event.target.value })}
-                    className="h-9 rounded-lg border border-slate-200 bg-white px-2 text-sm text-slate-800 outline-none focus:border-rose-300 focus:ring-2 focus:ring-rose-100"
-                  />
-                </label>
-                <label className="grid gap-1 text-xs font-medium text-slate-600">
-                  备注
-                  <input
-                    type="text"
-                    value={activeDraft.note}
-                    onChange={(event) => updateOperationDraft({ note: event.target.value })}
-                    placeholder="可填写补录依据、附件说明或当前处理说明"
-                    className="h-9 rounded-lg border border-slate-200 bg-white px-2 text-sm text-slate-800 outline-none focus:border-rose-300 focus:ring-2 focus:ring-rose-100"
-                  />
-                </label>
-              </div>
-              <div className="mt-2 grid grid-cols-[minmax(0,1fr)_180px_160px] gap-2 max-lg:grid-cols-1">
-                <label className="grid gap-1 text-xs font-medium text-slate-600">
-                  阻塞原因
-                  <input
-                    type="text"
-                    value={activeDraft.blockReason}
-                    onChange={(event) => updateOperationDraft({ blockReason: event.target.value })}
-                    placeholder="例如：版权方反馈未回 / 资料缺失 / 工厂确认中"
-                    className="h-9 rounded-lg border border-slate-200 bg-white px-2 text-sm text-slate-800 outline-none focus:border-rose-300 focus:ring-2 focus:ring-rose-100"
-                  />
-                </label>
-                <label className="grid gap-1 text-xs font-medium text-slate-600">
-                  送审日期
-                  <input
-                    type="date"
-                    value={activeDraft.submittedAt}
-                    onChange={(event) => updateOperationDraft({ submittedAt: event.target.value })}
-                    className="h-9 rounded-lg border border-slate-200 bg-white px-2 text-sm text-slate-800 outline-none focus:border-rose-300 focus:ring-2 focus:ring-rose-100"
-                  />
-                </label>
-                <label className="grid gap-1 text-xs font-medium text-slate-600">
-                  预计反馈日期
-                  <input type="date" value={activeDraft.feedbackDue || ""} onChange={(e) => updateOperationDraft({ feedbackDue: e.target.value })}
-                    className="h-9 rounded-lg border border-slate-200 bg-white px-2 text-sm text-slate-800" />
-                </label>
-                <label className="grid gap-1 text-xs font-medium text-slate-600">
+                </label>)}
+                {(tab === "review") && (<label className="grid gap-1 text-xs font-medium text-slate-600">
                   送审对象
                   <input
                     type="text"
@@ -2893,10 +2863,55 @@ function WorkbenchPage({
                     placeholder="版权方 / 内部审核"
                     className="h-9 rounded-lg border border-slate-200 bg-white px-2 text-sm text-slate-800 outline-none focus:border-rose-300 focus:ring-2 focus:ring-rose-100"
                   />
+                </label>)}
+                {(tab === "review") && (<label className="grid gap-1 text-xs font-medium text-slate-600">
+                  送审日期
+                  <input
+                    type="date"
+                    value={activeDraft.submittedAt}
+                    onChange={(event) => updateOperationDraft({ submittedAt: event.target.value })}
+                    className="h-9 rounded-lg border border-slate-200 bg-white px-2 text-sm text-slate-800 outline-none focus:border-rose-300 focus:ring-2 focus:ring-rose-100"
+                  />
+                </label>)}
+                {(tab === "review") && (<label className="grid gap-1 text-xs font-medium text-slate-600">
+                  预计反馈日期
+                  <input type="date" value={activeDraft.feedbackDue || ""} onChange={(e) => updateOperationDraft({ feedbackDue: e.target.value })}
+                    className="h-9 rounded-lg border border-slate-200 bg-white px-2 text-sm text-slate-800" />
+                </label>)}
+                {(tab === "progress" || tab === "review") && (<label className="grid gap-1 text-xs font-medium text-slate-600">
+                  预计完成
+                  <input
+                    type="date"
+                    value={activeDraft.expectedFinishDate}
+                    onChange={(event) => updateOperationDraft({ expectedFinishDate: event.target.value })}
+                    className="h-9 rounded-lg border border-slate-200 bg-white px-2 text-sm text-slate-800 outline-none focus:border-rose-300 focus:ring-2 focus:ring-rose-100"
+                  />
+                </label>)}
+                {(tab === "hold") && (<label className="grid gap-1 text-xs font-medium text-slate-600">
+                  阻塞原因
+                  <input
+                    type="text"
+                    value={activeDraft.blockReason}
+                    onChange={(event) => updateOperationDraft({ blockReason: event.target.value })}
+                    placeholder="例如：版权方反馈未回 / 资料缺失 / 工厂确认中"
+                    className="h-9 rounded-lg border border-slate-200 bg-white px-2 text-sm text-slate-800 outline-none focus:border-rose-300 focus:ring-2 focus:ring-rose-100"
+                  />
+                </label>)}
+                <label className="grid gap-1 text-xs font-medium text-slate-600">
+                  备注
+                  <input
+                    type="text"
+                    value={activeDraft.note}
+                    onChange={(event) => updateOperationDraft({ note: event.target.value })}
+                    placeholder="进度说明、暂停原因或补录依据"
+                    className="h-9 rounded-lg border border-slate-200 bg-white px-2 text-sm text-slate-800 outline-none focus:border-rose-300 focus:ring-2 focus:ring-rose-100"
+                  />
                 </label>
               </div>
-              <div className="mt-3 grid grid-cols-3 gap-2 max-lg:grid-cols-2 max-md:grid-cols-1">
+              <div className="task-commands">
                 {taskOperations.map((operation) => {
+                  const group = ["upload","review"].includes(operation.kind) ? "review" : "progress";
+                  if (tab !== group) return null;
                   const availability = operationAvailability(selectedProject, selectedTask, operation);
                   const missingDate = operation.label === "完成" && !activeDraft.actualFinishDate;
                   const disabled = Boolean(runningOperation) || !availability.canRun || missingDate;
@@ -2920,11 +2935,7 @@ function WorkbenchPage({
                   );
                 })}
               </div>
-              <div className="mt-3 rounded-lg border border-slate-200 bg-white p-3">
-                <div className="flex flex-wrap items-center justify-between gap-2">
-                  <div>
-                    <h4 className="text-sm font-semibold">进度事实补充</h4>
-                    {history && (history.files.length > 0 || !!activeDraft.materials?.length) && <fieldset className="my-2 grid gap-1 text-sm">
+              {tab === "review" && history && (history.files.length > 0 || !!activeDraft.materials?.length) && <fieldset className="my-2 grid gap-1 text-sm">
                       <legend className="font-medium">本版送审材料 · 已选 {activeDraft.materials?.length ?? 0} 件</legend>
                       {[...new Set([...history.files.map((f) => f.url), ...(activeDraft.materials ?? [])])].map((url) => (
                         <label key={url} className="flex min-h-8 items-center gap-2 break-all">
@@ -2934,12 +2945,11 @@ function WorkbenchPage({
                           {history.files.find((f) => f.url === url)?.name || url}
                         </label>))}
                     </fieldset>}
-                    <div className="mt-1 text-xs text-slate-500">这些动作会写入项目排期任务事实，并自动触发正式重算。</div>
-                  </div>
-                  <span className="rounded-full bg-emerald-100 px-2 py-1 text-xs font-semibold text-emerald-800">普通成员可用</span>
-                </div>
-                <div className="mt-3 grid grid-cols-3 gap-2 max-lg:grid-cols-2 max-md:grid-cols-1">
+              <div className="task-commands">
                   {(["expected-finish", "block", "unblock", "pause", "resume", "submit-review", "note"] as const).map((action) => {
+                    const group = action === "submit-review" ? "review" : (action === "expected-finish" || action === "note") ? "progress" : "hold";
+                    if (tab !== group) return null;
+                    if (action === "unblock" && !isBlockedStatus(selectedTask.status)) return null;
                     if ((action === "pause" && isPausedStatus(selectedTask.status)) || (action === "resume" && !isPausedStatus(selectedTask.status))) return null;
                     const disabledReason = action === "submit-review" && (!history || history.error || waitingReply)
                       ? waitingReply ? "已有送审版本等待反馈。" : "请先核对送审记录。"
@@ -2960,8 +2970,8 @@ function WorkbenchPage({
                       </button>
                     );
                   })}
-                </div>
               </div>
+              {tab === "manage" && canManageOverride && (
               <div className="mt-3 rounded-lg border border-slate-200 bg-slate-50 p-3">
                 <div className="flex flex-wrap items-center justify-between gap-2">
                   <div>
@@ -3007,23 +3017,15 @@ function WorkbenchPage({
                         className="min-h-10 rounded-lg border border-amber-200 bg-white px-3 py-2 text-left text-sm font-semibold text-amber-900 transition hover:bg-amber-50 disabled:cursor-not-allowed disabled:opacity-60"
                       >
                         <div>{label}</div>
-                        <div className="mt-1 text-xs font-normal text-amber-800">{runningOperation === label ? "正在提交强制处理..." : disabledReason || "发送带 override 的任务事实事件。"}</div>
+                        <div className="mt-1 text-xs font-normal text-amber-800">{runningOperation === label ? "正在提交强制处理..." : disabledReason || "将记录补录原因并重新计算排期。"}</div>
                       </button>
                     );
                   })}
                 </div>
               </div>
-              <RecordHistory history={history} onUse={(row) => {
-                updateOperationDraft({ reviewTarget: row.reviewTarget, submittedAt: row.submittedAt,
-                  note: row.feedbackContent, materials: row.attachmentUrls, feedbackDue: row.expectedFeedbackDate });
-                document.getElementById("guide-review-target")?.focus();
-              }} onReply={canManageOverride && waitingReply ? (row) =>
-                openReviewRecordModal({ label: "登记本版反馈", kind: "review", helper: "" }, row) : undefined} />
-              <div className="mt-4 grid gap-2 rounded-lg border border-slate-100 bg-slate-50 p-3 text-sm">
-                <InfoPair label="操作写回" value="项目排期任务事实事件" strong />
-                <InfoPair label="建模联动" value={modelingStartText} />
-                <InfoPair label="人工填写" value="实际完成日期、预计完成日期、阻塞原因、备注、附件" />
-              </div>
+              )}
+              {!latestReview && records}
+              {tab === "progress" && [7,10].includes(selectedTask.no) && <p className="mt-3 text-sm text-slate-600">{modelingStartText}</p>}
             </div>
 
           </fieldset>
@@ -3235,19 +3237,23 @@ function TaskAttachmentModal({
   );
 }
 
+function StyleHistory({ series }: { series: SubmittedList[] }) {
+  return series.map((s) => <details key={s.id} className="rounded-lg border border-slate-200 p-3">
+      <summary className="cursor-pointer font-medium">建模款式清单 · 第 {s.version} 版 · {s.author} · {s.at}</summary>
+      <p className="my-1">计划 {s.plan ?? "未填"} 款 · 提交 {s.styles.length} 款 · 必做 {s.required} 款</p>
+      {s.countNote && <p className="break-all text-amber-900">{s.countNote}</p>}
+      {s.styles.map((style) => <p key={style.styleSequence}>{style.styleSequence} · {style.styleName} · {style.isRequired ? "必做" : "非必做"}</p>)}
+    </details>);
+}
+
 function RecordHistory({ history, onUse, onReply }: {
   history?: TaskNotes;
   onUse: (draft: TaskReviewRecord) => void;
   onReply?: (submission: GuideSubmission) => void;
 }) {
   if (!history || history.error) return <p role="status" className="mt-3 text-sm text-amber-800">{history?.error ?? "正在读取附件和记录…"}</p>;
-  return <section className="mt-3 grid gap-3 text-sm">
-    {history.series.map((s) => <details key={s.id} className="rounded-lg border border-slate-200 p-3">
-      <summary className="cursor-pointer font-medium">建模款式清单 · 第 {s.version} 版 · {s.author} · {s.at}</summary>
-      <p className="my-1">计划 {s.plan ?? "未填"} 款 · 提交 {s.styles.length} 款 · 必做 {s.required} 款</p>
-      {s.countNote && <p className="break-all text-amber-900">{s.countNote}</p>}
-      {s.styles.map((style) => <p key={style.styleSequence}>{style.styleSequence} · {style.styleName} · {style.isRequired ? "必做" : "非必做"}</p>)}
-    </details>)}
+  return <section className="mt-3 grid min-w-0 gap-3 text-sm">
+    <StyleHistory series={history.series} />
     <TaskAttachmentList attachments={history.files} />
     <h4 className="font-semibold">送审与反馈 · {history.submissions.length} 版</h4>
     {history.submissions.map((item, i) => {
@@ -4141,11 +4147,11 @@ function Dependencies({ project, task, open }: {
   </div>;
 }
 
-function PersonalDesk({ projects, user, open }: {
+function PersonalDesk({ projects, user, open, scope, setScope, lane, setLane, sort, setSort }: {
+  sort: string; setSort: (value: string) => void;
   projects: PrototypeProject[]; user: AuthUser; open: (id: string, no: number) => void;
+  scope: string; setScope: (value:string) => void; lane: Lane; setLane: (value:Lane) => void;
 }) {
-  const [scope, setScope] = useState(canUseManagerOverride(user.authRole) ? "team" : "mine");
-  const [lane, setLane] = useState<Lane>("ready");
   const today = todayDateOnly();
   const rows = projects.flatMap((project) => project.tasks
     .filter((t) => (isQueueTask(t) || (!!t.inferredFinish && !t.actualFinish && !isCancelledStatus(t.status) && !t.status.includes("停用"))))
@@ -4156,50 +4162,68 @@ function PersonalDesk({ projects, user, open }: {
     : task.owner === scope.slice(6)));
   const visible = tasks.filter((row) => row.category === lane)
     .sort((a, b) => a.task.ddl.localeCompare(b.task.ddl) || a.task.no - b.task.no);
-  return <section className="min-w-0 rounded-xl border border-slate-200 bg-white p-4 sm:p-5">
-    <div className="flex flex-wrap items-center justify-between gap-3">
-      <div><h2 className="text-base font-semibold">{today} · {scope === "mine" ? user.name : scope === "team" ? "团队任务" : scope.slice(6)}</h2>
-        <p className="mt-1 text-xs text-slate-500">优先采用任务负责人，未指定时沿用项目分工。每项只计入一栏。</p></div>
-      <select aria-label="任务负责人" value={scope} onChange={(e) => setScope(e.target.value)}
-        className="h-10 max-w-full rounded-lg border border-slate-200 px-3 text-sm font-medium">
-        <option value="mine">只看我的</option><option value="team">全部成员</option>
-        {owners.map((name) => <option value={"owner:" + name} key={name}>{name}</option>)}
-      </select>
-    </div>
-    <div className="my-5 grid grid-cols-2 gap-2 md:grid-cols-3 xl:grid-cols-6">
-      {(Object.keys(laneNames) as Lane[]).map((key) =>
-        <button key={key} type="button" aria-pressed={key === lane} onClick={() => setLane(key)}
-          className={clsx("flex min-h-14 items-center justify-between gap-1 rounded-lg border px-3 text-left text-sm font-medium",
-            lane === key ? "border-rose-700 bg-rose-700 text-white" : "border-slate-200 text-slate-600 hover:bg-slate-50")}>
-          {laneNames[key]} <strong className="tabular-nums">{tasks.filter((row) => row.category === key).length}</strong>
-        </button>)}
-    </div>
-    {!visible.length && <div className="rounded-lg bg-slate-50 px-4 py-8 text-center text-sm text-slate-500">
-      {scope === "mine" && !tasks.length ? "未找到分配给你的任务，请核对负责人或切换到全部成员。" : "当前范围没有“" + laneNames[lane] + "”任务。"}
-    </div>}
-    <div className="divide-y divide-slate-100">
-      {visible.map(({ project, task }) => {
-        const next = { ready: isStartedStatus(task) ? "登记进度" : "登记开始", waiting: "记录影响", review: task.review?.feedback === "需修改" || task.review?.feedback === "不通过" ? "修改后补交" : "查看送审", hold: isPausedStatus(task.status) ? "查看暂停" : "处理阻塞", verify: "核实记录", future: "查看计划" }[lane];
-        return <article key={project.id + task.no} className="py-4 first:pt-0">
-          <div className="flex flex-wrap items-center justify-between gap-3">
-            <div className="min-w-0 grow basis-52">
-              <p className="text-xs text-slate-500">{project.team} · {project.code} · {project.name}</p>
-              <h3 className="mt-1 break-words text-base font-semibold">#{task.no} {task.name}</h3>
-              <div className="mt-1 flex flex-wrap gap-x-3 text-sm text-slate-600"><span>{task.owner}</span><span>{task.status}</span>
-                <span className={task.ddl < today && parseDateText(task.ddl) ? "font-medium text-rose-700" : ""}>截止 {task.ddl}</span>
-                {lane === "future" && <span>计划开始 {task.calculatedStart}</span>}</div>
-              {task.review && <p className="mt-1 text-sm text-rose-700">{task.review.feedback ? "已反馈 · " + task.review.feedback : task.review.due ? "待反馈 · " + task.review.due + (task.review.due <= today ? " · 请跟进" : "") : "等待反馈"}</p>}
-              {task.followUp && <p className="mt-1 break-all text-sm text-amber-800">{lane === "review" ? "送审对象" : "原因"} · {task.followUp}</p>}
-              {lane === "verify" && <p className="mt-1 text-sm text-amber-800">排期推断 {task.inferredFinish} · 尚无实际完成记录</p>}
-            </div>
-            <button type="button" onClick={() => open(project.id, task.no)}
-              className="min-h-10 rounded-lg border border-slate-200 px-4 text-sm font-semibold text-rose-700 hover:bg-rose-50">{next} →</button>
-          </div>
-          <Dependencies project={project} task={task} open={open} />
-        </article>;
+  const icons = { ready: ListChecks, waiting: GitPullRequest, review: Send, hold: CirclePause, verify: FileQuestion, future: CalendarDays };
+  const guidance = {
+    ready: "可直接开始或更新进度", waiting: "查看上游任务，确认完成后再开始", review: "核对材料、反馈和补交记录",
+    hold: "核对原因后恢复推进", verify: "排期已推断完成，仍需核实实际日期", future: "提前查看接下来的安排",
+  };
+  const display = sort === "due" ? visible : [...visible].sort((a,b) => a.project.name.localeCompare(b.project.name, "zh-CN") || a.task.no - b.task.no);
+  return <div className="desk">
+    <div className="lane-grid" aria-label="任务分类">
+      {(Object.keys(laneNames) as Lane[]).map((key) => {
+        const Icon = icons[key];
+        return <button key={key} type="button" data-lane={key} aria-pressed={key === lane} onClick={() => setLane(key)}>
+          <span>{laneNames[key]}</span>
+          <strong>{tasks.filter((row) => row.category === key).length}</strong>
+          <i aria-hidden="true"><Icon size={18}/></i>
+        </button>;
       })}
     </div>
-  </section>;
+    <section className="sheet desk-sheet">
+      <div className="desk-heading">
+        <div><h2>{laneNames[lane]}</h2><p>{guidance[lane]}</p></div>
+        <div className="control-bar">
+          <select aria-label="任务负责人" value={scope} onChange={(e) => setScope(e.target.value)}>
+            <option value="mine">只看我的</option><option value="team">全部成员</option>
+            {owners.map((name) => <option value={"owner:" + name} key={name}>{name}</option>)}
+            {scope.startsWith("owner:") && !owners.includes(scope.slice(6)) && <option value={scope}>{scope.slice(6)}</option>}
+          </select>
+          <select aria-label="任务排序" value={sort} onChange={(e) => setSort(e.target.value)}>
+            <option value="due">截止日优先</option><option value="project">按项目排列</option>
+          </select>
+        </div>
+      </div>
+      {!visible.length ? <div className="desk-empty">
+        <ListChecks size={28}/>
+        <p>{scope === "mine" && !tasks.length ? "暂未找到分配给你的任务。" : "当前范围没有“" + laneNames[lane] + "”任务。"}</p>
+        {scope !== "team" && <button className="action-quiet" onClick={() => setScope("team")}>查看全部成员</button>}
+      </div> : <>
+        <div className="desk-labels desk-columns"><span>任务 / 所属项目</span><span>负责人</span><span>当前状态</span><span>截止日期</span><span>操作</span></div>
+        {display.map(({project,task}) => {
+          const next = { ready: isStartedStatus(task) ? "登记进度" : "登记开始", waiting: "记录影响", review: task.review?.feedback === "需修改" || task.review?.feedback === "不通过" ? "修改后补交" : "查看送审", hold: isPausedStatus(task.status) ? "查看暂停" : "处理阻塞", verify: "核实记录", future: "查看计划" }[lane];
+          const due = parseDateText(task.ddl) && task.ddl <= today;
+          return <article key={project.id + ":" + task.no}>
+            <div className="desk-columns">
+              <div className="desk-name">
+                <h3><span>#{task.no}</span>{task.name}</h3>
+                <p>{project.code} · {project.name}</p>
+              </div>
+              <div className="desk-owner">{task.owner}<p>{project.team}</p></div>
+              <div className="desk-state"><span className="state-tag" data-state={task.status.includes("逾期") ? "delay" : lane}>{task.status}</span></div>
+              <div className="desk-date" data-urgent={!!due}><span>{task.ddl}</span>
+                {due && <p>{task.ddl === today ? "今天截止" : "已过截止日"}</p>}</div>
+              <button className="desk-next" type="button" onClick={() => open(project.id,task.no)}>{next}<ArrowRight size={15}/></button>
+            </div>
+            {task.review && <div className="desk-reminder">{task.followUp || "审核方"} · {task.review.feedback ? "已反馈 · " + task.review.feedback : task.review.due ? "预计反馈 " + task.review.due + (task.review.due <= today ? " · 请跟进" : "") : "等待反馈"}</div>}
+            {lane === "hold" && task.followUp && <div className="desk-reminder">原因 · {task.followUp}</div>}
+            {lane === "future" && <div className="desk-reminder">计划开始 {task.calculatedStart}</div>}
+            {lane === "verify" && <div className="desk-reminder">排期推断 {task.inferredFinish} · 尚无实际完成记录</div>}
+            <Dependencies project={project} task={task} open={open}/>
+          </article>;
+        })}
+      </>}
+    </section>
+  </div>;
 }
 
 function WeekGuidePage({ tasks, projects, onOpenTask }: { tasks: GuideTask[]; projects: PrototypeProject[]; onOpenTask: (projectId: string, taskNo: number) => void }) {

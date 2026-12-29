@@ -1,15 +1,14 @@
 "use client";
 
-import Link from "next/link";
 import { useRouter } from "next/navigation";
-import { useEffect, useRef, useState } from "react";
-import { ArrowLeft, Archive, ArchiveRestore, Check, Pencil, Plus, Search, X } from "lucide-react";
+import { Fragment, useEffect, useRef, useState } from "react";
+import { Archive, ArchiveRestore, Check, Pencil, Plus, Search, X } from "lucide-react";
 import { blankValues, fields, required, type ProjectRow, type Operation, type Values } from "./fields";
 
 const labels = { create: "新增项目", edit: "编辑项目", archive: "移出规划", restore: "恢复规划" };
 const outline = "inline-flex min-h-10 items-center justify-center gap-1.5 rounded-lg border border-slate-200 bg-white px-3 text-sm font-medium hover:bg-slate-50 disabled:opacity-50";
-const primary = "inline-flex min-h-10 items-center justify-center gap-2 rounded-lg bg-rose-700 px-4 text-sm font-semibold text-white hover:bg-rose-800 disabled:opacity-50";
-const input = "mt-1.5 h-11 w-full min-w-0 rounded-lg border border-slate-300 bg-white px-3 text-base outline-none focus:border-rose-500 focus:ring-2 focus:ring-rose-100 sm:text-sm";
+const primary = "action-primary";
+const input = "mt-1.5 h-11 w-full min-w-0 rounded-lg border border-slate-300 bg-white px-3 text-base outline-none focus:border-teal-600 focus:ring-2 focus:ring-teal-100 sm:text-sm";
 type Change = { action: Operation; row?: ProjectRow };
 
 export function ProjectEditor({ rows, initialId }: { rows: ProjectRow[]; initialId?: string }) {
@@ -17,69 +16,75 @@ export function ProjectEditor({ rows, initialId }: { rows: ProjectRow[]; initial
   const selected = rows.find((row) => row.id === initialId);
   const [change, setChange] = useState<Change | null>(selected ? { action: selected.archived ? "restore" : "edit", row: selected } : null);
   const [archived, setArchived] = useState(!!selected?.archived);
+  const [team, setTeam] = useState("");
+  const teams = Array.from(new Set(rows.map(r => r.values.projectTeamId).filter(Boolean))).sort((a,b) => a.localeCompare(b, "zh-CN"));
+  const selectedTeam = teams.includes(team) ? team : "";
   const [query, setQuery] = useState("");
   const [notice, setNotice] = useState<{ message: string; scheduled: boolean } | null>(null);
   const counts = [rows.filter((r) => !r.archived).length, rows.filter((r) => r.archived).length];
   const term = query.trim().toLowerCase();
-  const visible = rows.filter((r) => r.archived === archived && Object.values(r.values).some((v) => v.toLowerCase().includes(term)));
+  const visible = rows.filter((r) => r.archived === archived && (!selectedTeam || r.values.projectTeamId === selectedTeam) && Object.values(r.values).some((v) => v.toLowerCase().includes(term)));
   const close = () => {
     setChange(null);
     if (initialId) router.replace("/projects");
   };
 
   return (
-    <main className="mx-auto w-full max-w-6xl px-4 pb-16 pt-5 sm:px-8 sm:pt-9">
-      <Link href="/" className="inline-flex items-center gap-1.5 text-sm text-slate-600 hover:text-rose-700">
-        <ArrowLeft size={16} /> 返回项目排期
-      </Link>
-      <header className="my-6 flex items-center justify-between gap-3">
+    <main className="min-w-0">
+      <header className="page-head">
         <div>
           <h1 className="text-2xl font-bold tracking-tight">项目维护</h1>
-          <p className="mt-1.5 text-sm text-slate-500">直接编辑项目资料，保存后自动更新排期。</p>
+          <p className="mt-1.5 text-sm text-slate-500">在线维护项目资料，确认保存后自动更新排期。</p>
         </div>
         <button className={primary + " shrink-0"} onClick={() => setChange({ action: "create" })}><Plus size={17} />新增项目</button>
       </header>
       {notice && <div role="status" className={"mb-4 rounded-lg px-4 py-3 text-sm " + (notice.scheduled ? "bg-emerald-50 text-emerald-900" : "bg-amber-100 text-amber-950")}>{notice.message}</div>}
-      <section className="rounded-xl border border-slate-200 bg-white shadow-sm">
+      <section className="sheet project-list">
         <div className="flex flex-wrap items-center justify-between gap-4 px-4 py-4 sm:px-6">
           <div className="flex gap-1 rounded-lg bg-slate-100 p-1">
             {["在排项目", "已移出"].map((title, i) => (
               <button key={title} aria-pressed={archived === Boolean(i)} onClick={() => setArchived(Boolean(i))}
-                className={"rounded-md px-3 py-2 text-sm " + (archived === Boolean(i) ? "bg-white font-semibold text-rose-800 shadow-sm" : "text-slate-600")}>
+                className={"rounded-md px-3 py-2 text-sm " + (archived === Boolean(i) ? "bg-white font-semibold text-teal-800 shadow-sm" : "text-slate-600")}>
                 {title} <span className="ml-1 tabular-nums">{counts[i]}</span>
               </button>
             ))}
           </div>
-          <label className="flex w-full items-center gap-2 rounded-lg border border-slate-200 px-3 text-slate-500 focus-within:border-rose-500 sm:w-80">
+          <div className="control-bar">
+            <select value={selectedTeam} onChange={(e) => setTeam(e.target.value)} aria-label="按项目组筛选">
+              <option value="">全部项目组</option>
+              {teams.map(t => <option key={t}>{t}</option>)}
+            </select>
+            <label className="control-search">
             <Search size={17} />
-            <input aria-label="搜索项目" type="search" placeholder="编号、项目名称、IP 或负责人" className="h-10 w-full min-w-0 text-sm text-slate-900 outline-none" value={query} onChange={(e) => setQuery(e.target.value)} />
-          </label>
+            <input aria-label="搜索项目" type="search" placeholder="编号、项目名称、IP 或负责人" className="text-sm sm:w-60" value={query} onChange={(e) => setQuery(e.target.value)} />
+            </label>
+          </div>
         </div>
         <div className="hidden grid-cols-[2fr_1.35fr_1fr_1fr_192px] gap-4 border-y border-slate-100 bg-slate-50 px-6 py-3 text-xs font-semibold text-slate-500 lg:grid">
           <span>项目 / 编号</span><span>项目组 / 产品研发</span><span>计划上线</span><span>{archived ? "恢复阶段" : "当前阶段"}</span><span className="text-right">操作</span>
         </div>
         {visible.map((row) => (
-          <article key={row.id} className="grid grid-cols-2 items-center gap-3 border-t border-slate-100 px-4 py-5 text-sm hover:bg-rose-50/20 lg:grid-cols-[2fr_1.35fr_1fr_1fr_192px] lg:gap-4 lg:px-6">
+          <article key={row.id} className="grid grid-cols-2 items-center gap-3 border-t border-slate-100 px-4 py-5 text-sm hover:bg-teal-50/40 lg:grid-cols-[2fr_1.35fr_1fr_1fr_192px] lg:gap-4 lg:px-6">
             <div className="col-span-2 break-all lg:col-span-1">
               <h2 className="font-semibold text-slate-900">{row.values.projectName}</h2>
               <div className="mt-1 text-xs text-slate-500">{row.values.projectCode || "未编号"} · {row.values.ipName || "未填 IP"}</div>
             </div>
             <div className="break-all">{row.values.projectTeamId || "未分组"}<div className="mt-1 text-xs text-slate-500">{row.values.projectOwnerId || "待指定产品研发"}</div></div>
             <div className="tabular-nums"><div className="mb-1 text-xs text-slate-500 lg:hidden">计划上线</div>{row.values.plannedLaunchDate}</div>
-            <div className="col-span-2 lg:col-span-1"><span className="inline-flex break-all rounded-md bg-slate-100 px-2 py-1 text-xs text-slate-700">{archived ? "恢复至" + row.restoreStage : row.stage}</span>
+            <div className="col-span-2 lg:col-span-1"><span className="state-tag" data-state={archived ? "future" : "active"}>{archived ? "恢复至" + row.restoreStage : row.stage}</span>
               {archived && row.reason && <div className="mt-2 break-all text-xs text-slate-500">{row.reason}</div>}
             </div>
             <div className="col-span-2 flex flex-wrap justify-end gap-2 lg:col-span-1">
               {archived ? <button className={outline} onClick={() => setChange({ action: "restore", row })}><ArchiveRestore size={15} />恢复规划</button> : <>
-                <button className={outline} onClick={() => setChange({ action: "edit", row })}><Pencil size={15}/>编辑</button>
+                <button className={outline + " edit-project"} onClick={() => setChange({ action: "edit", row })}><Pencil size={15}/>编辑</button>
                 <button className={outline} onClick={() => setChange({ action: "archive", row })}><Archive size={15} />移出规划</button>
               </>}
             </div>
           </article>
         ))}
         {!visible.length && <div className="border-t border-slate-100 px-6 py-16 text-center text-sm text-slate-500">
-          {query ? "没有匹配的项目" : archived ? "没有已移出的项目" : "暂无在排项目"}
-          {query && <button className="ml-3 text-rose-700" onClick={() => setQuery("")}>清除搜索</button>}
+          {query || selectedTeam ? "没有匹配的项目" : archived ? "没有已移出的项目" : "暂无在排项目"}
+          {(query || selectedTeam) && <button className="ml-3 text-teal-700" onClick={() => {setQuery(""); setTeam("");}}>清除筛选</button>}
         </div>}
       </section>
       {change && <Editor key={change.row?.id ?? "new"} change={change} onClose={close} onSaved={(result) => {
@@ -149,7 +154,7 @@ function Editor({ change: { action, row }, onClose, onSaved }: {
 
   return (
     <dialog ref={ref} aria-labelledby="project-dialog-title" onCancel={(e) => { e.preventDefault(); if (!busy) onClose(); }}
-      className="fixed inset-0 m-auto max-h-[92dvh] w-[min(94vw,630px)] rounded-2xl bg-white text-slate-900 shadow-xl backdrop:bg-slate-950/40">
+      className="fixed inset-0 m-auto max-h-[92dvh] w-[min(94vw,720px)] rounded-2xl bg-white text-slate-900 shadow-xl backdrop:bg-slate-950/40">
       <form className="flex max-h-[92dvh] flex-col" onSubmit={(e) => { e.preventDefault(); void submit(); }}>
         <div className="flex items-center justify-between gap-3 border-b border-slate-100 px-5 py-4">
           <div><h2 className="text-lg font-semibold" id="project-dialog-title">{confirm ? "核对变更" : labels[action]}</h2>
@@ -174,14 +179,20 @@ function Editor({ change: { action, row }, onClose, onSaved }: {
               {delayed && <p className="break-all text-sm text-amber-800">延期原因　{reason}</p>}
             </div>
           ) : (
-            <div className="grid gap-4 sm:grid-cols-2">
+            <div className="grid gap-x-5 gap-y-3 sm:grid-cols-2">
               {fields.map(([key, label, type]) => {
                 const mandatory = required.has(key) || (key === "projectCode" && (!row || !!row.values.projectCode));
-                return <label key={key} className="min-w-0 text-sm font-medium">
+                const group = key === "projectCode" ? "项目资料" : key === "projectStartDate" ? "计划日期"
+                  : key === "projectTeamId" ? "项目分工" : key === "styleCount" ? "产品规划" : "";
+                return <Fragment key={key}>
+                  {group && <h3 className="edit-group">{group}
+                    {key === "projectCode" && <small>带 * 的项目必填</small>}</h3>}
+                  <label className="min-w-0 text-sm font-medium">
                   {label}{mandatory && <span className="text-rose-700" aria-hidden="true"> *</span>}
                   <input aria-label={label} required={mandatory} type={type} value={draft[key]} maxLength={160}
                     min={type === "number" ? 1 : undefined} className={input} onChange={(e) => setDraft({ ...draft, [key]: e.target.value })}/>
-                </label>;
+                  </label>
+                </Fragment>;
               })}
             </div>
           )}
