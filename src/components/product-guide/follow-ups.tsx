@@ -1,5 +1,6 @@
 "use client";
 
+import { newRequestId } from "./request-id";
 import { createContext, useContext, useEffect, useMemo, useRef, useState, type ReactNode } from "react";
 import { useRouter } from "next/navigation";
 import { BellRing, CalendarCheck, X } from "lucide-react";
@@ -131,7 +132,7 @@ function FollowDialog({ target, user, people, remember, close, saved }: {
       const r = await fetch(api, { method: "POST", headers: { "Content-Type": "application/json" },
         body: JSON.stringify({ projectId: target.projectId, taskNo: target.taskNo,
           ownerId, due, note: action === "close" ? result : note, action,
-          token: crypto.randomUUID(), version: latest?.id ?? "" }),
+          token: newRequestId(), version: latest?.id ?? "" }),
       });
       const data = await r.json();
       if (!r.ok) {

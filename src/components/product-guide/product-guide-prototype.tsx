@@ -1,5 +1,6 @@
 ﻿"use client";
 
+import { newRequestId } from "./request-id";
 import { useEffect, useMemo, useState, useTransition } from "react";
 import { useRouter } from "next/navigation";
 import {
@@ -864,7 +865,7 @@ type TaskNotes = { key: string; series: SubmittedList[]; files: TaskAttachmentDr
 async function requestTaskNotes(key: string, project: string, no: number, input?: Record<string, unknown>): Promise<TaskNotes> {
   const res = await fetch("/api/product-guide/task-records?" + new URLSearchParams({ project, task: String(no) }), {
     cache: "no-store", ...(input && { method: "POST", headers: { "Content-Type": "application/json" },
-      body: JSON.stringify({ requestId: crypto.randomUUID(), ...input }) }),
+      body: JSON.stringify({ requestId: newRequestId(), ...input }) }),
   });
   const data = await res.json();
   if (!res.ok) throw new Error(data.message || "未能读取记录，请刷新核对。");
