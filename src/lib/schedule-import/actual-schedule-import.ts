@@ -1,4 +1,5 @@
 import { prisma } from "@/lib/db/prisma";
+import { canReplaceScheduleTestData } from "@/lib/runtime-flags";
 import { persistScheduleEngineResult } from "@/lib/schedule-engine/service";
 import type { ScheduleEnginePayload } from "@/lib/schedule-engine/port";
 import { milestoneByTaskNo } from "@/lib/schedule-domain";
@@ -134,6 +135,9 @@ export async function importActualSchedulePayloadContent(
   payload: ActualSchedulePayload & PersistableSchedulePayload,
   options: { sourceFileName?: string; sourcePayloadPath?: string | null; tasks?: ActualTaskRow[] } = {},
 ): Promise<ActualScheduleImportResult> {
+  if (!canReplaceScheduleTestData()) {
+    throw new Error("仅允许在指定的本地测试库全量替换排期数据。当前环境仅可预览。");
+  }
   const tasks = options.tasks ?? validTaskRows(payload);
   const sourceFileName = sourceFileNameForPayload(payload, options.sourceFileName ?? "uploaded-actual-schedule.json");
   const sourcePayloadPath = options.sourcePayloadPath ?? null;
@@ -204,7 +208,7 @@ export async function importActualSchedulePayloadContent(
       data: {
         id: runId,
         runName: `测试数据全量替换导入 ${new Date().toLocaleString("zh-CN", { hour12: false })}`,
-        runType: "导入重算",
+        runType: "模拟测试",
         sourceImportId: runId,
         scriptName: "project-analysis-v5-excel.js",
         scriptVersion: "actual-excel-import",
@@ -264,6 +268,10 @@ function fileNameFromPath(value: string) {
 }
 
 async function clearScheduleData(tx: Parameters<Parameters<typeof prisma.$transaction>[0]>[0]) {
+  const [db] = await tx.$queryRaw<Array<{ name: string }>>`SELECT current_database() AS name`;
+  if (!canReplaceScheduleTestData() || db?.name !== process.env.SCHEDULE_TEST_DATABASE_NAME) {
+    throw new Error("数据库与指定的本地测试库不匹配，已阻止替换。");
+  }
   await tx.alert.deleteMany();
   await tx.taskDragLog.deleteMany();
   await tx.scheduleSimulation.deleteMany();

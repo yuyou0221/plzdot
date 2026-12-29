@@ -1,5 +1,6 @@
 import { NextResponse } from "next/server";
 import { requireApiRole } from "@/lib/auth/api";
+import { canReplaceScheduleTestData } from "@/lib/runtime-flags";
 import {
   importActualSchedulePayloadContent,
   previewActualSchedulePayloadContent,
@@ -16,6 +17,9 @@ export async function POST(request: Request) {
   try {
     const formData = await request.formData();
     const action = optionalText(formData.get("action")) ?? "preview";
+    if (action === "apply" && !canReplaceScheduleTestData()) {
+      return NextResponse.json({ ok: false, message: "当前环境仅允许预览，不允许替换排期数据。" }, { status: 403 });
+    }
     const confirmation = optionalText(formData.get("confirmation"));
     const payloadFile = await resolvePayloadFile(formData);
 

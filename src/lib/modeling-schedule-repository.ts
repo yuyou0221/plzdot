@@ -4,6 +4,7 @@ import { prisma } from "@/lib/db/prisma";
 import { buildModelingTodosFromTasks } from "@/lib/modeling-todos";
 import { isDemoDataAllowed } from "@/lib/runtime-flags";
 import { getLatestOfficialScheduleRun } from "@/lib/schedule-engine/official-runs";
+import { isDisplayOnlySideTaskNo, modelingMilestoneTaskNos } from "@/lib/schedule-domain/milestones";
 import type {
   ModelerCapacity,
   ModelingMilestoneCard,
@@ -308,7 +309,10 @@ export async function getModelingScheduleData(): Promise<ModelingScheduleData> {
         : Promise.resolve([]),
       latestRun
         ? prisma.scheduleTaskResult.findMany({
-            where: { scheduleRunId: latestRun.id, taskNo: { in: [7, 8, 9, 10] } },
+            where: {
+              scheduleRunId: latestRun.id,
+              taskNo: { in: modelingMilestoneTaskNos.filter((no) => !isDisplayOnlySideTaskNo(no)) },
+            },
             orderBy: [{ projectId: "asc" }, { taskNo: "asc" }],
             select: {
               projectId: true,

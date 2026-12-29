@@ -199,6 +199,7 @@ export function ModelingScheduleBoard({ currentUser, data }: { currentUser: Auth
       "",
   );
   const [search, setSearch] = useState("");
+  const [openedProject, setOpenedProject] = useState<Pick<ModelingMilestoneCard, "projectId" | "projectName" | "styleCount"> | null>(null);
   const [selectedTaskId, setSelectedTaskId] = useState(data.tasks.find((task) => task.status !== "已通过")?.id ?? "");
   const [draftAssignments, setDraftAssignments] = useState<Record<string, string>>({});
   const [savedTasksById, setSavedTasksById] = useState<Record<string, ModelingTaskCard>>({});
@@ -261,35 +262,29 @@ export function ModelingScheduleBoard({ currentUser, data }: { currentUser: Auth
       ...Object.values(savedProjectSummariesById).filter((project) => !baseIds.has(project.projectId)),
     ];
   }, [data.projectSummaries, savedProjectSummariesById]);
-  const filteredTasks = useMemo(() => {
-    if (!visibleSearch) {
-      return tasks;
-    }
-
-    return tasks.filter((task) => {
-      return [task.projectName, task.styleName, task.status, task.modelerName, task.outsourceVendorName]
-        .filter(Boolean)
-        .some((value) => value?.includes(visibleSearch));
+  const { filteredTasks, filteredApprovedTasks, filteredProjectSummaries } = useMemo(() => {
+    const query = visibleSearch.toLowerCase();
+    const matches = allTasks.filter((task) => {
+      if (openedProject) return task.projectId === openedProject.projectId;
+      return !query || [task.projectName, task.styleName, task.status, task.modelerName, task.outsourceVendorName]
+        .some((value) => value?.toLowerCase().includes(query));
     });
-  }, [tasks, visibleSearch]);
-  const filteredApprovedTasks = useMemo(() => {
-    if (!visibleSearch) {
-      return approvedTasks;
-    }
-
-    return approvedTasks.filter((task) => {
-      return [task.projectName, task.styleName, task.status, task.modelerName, task.outsourceVendorName]
-        .filter(Boolean)
-        .some((value) => value?.includes(visibleSearch));
-    });
-  }, [approvedTasks, visibleSearch]);
+    const projectIds = new Set(matches.map((task) => task.projectId));
+    return {
+      filteredTasks: matches.filter((task) => task.status !== "已通过"),
+      filteredApprovedTasks: matches.filter((task) => task.status === "已通过"),
+      filteredProjectSummaries: projectSummaries.filter((project) =>
+        openedProject ? project.projectId === openedProject.projectId : !query || projectIds.has(project.projectId) || project.projectName.toLowerCase().includes(query)
+      ),
+    };
+  }, [allTasks, openedProject, projectSummaries, visibleSearch]);
   const isApprovedStyleView = view === "style-board" && styleBoardMode === "approved";
   const metrics = useMemo(
     () => (isApprovedStyleView ? buildApprovedMetrics(approvedTasks) : buildLiveMetrics(tasks, data.modelers)),
     [approvedTasks, data.modelers, isApprovedStyleView, tasks],
   );
-  const selectedTaskPool = isApprovedStyleView ? approvedTasks : tasks;
-  const selectedTask = selectedTaskPool.find((task) => task.id === selectedTaskId) ?? selectedTaskPool[0];
+  const filteredStyleTasks = styleBoardMode === "approved" ? filteredApprovedTasks : filteredTasks;
+  const selectedTask = filteredStyleTasks.find((task) => task.id === selectedTaskId) ?? filteredStyleTasks[0];
   const activeTodos = data.todos;
   const detailTask = detailTaskId ? allTasks.find((task) => task.id === detailTaskId) : undefined;
   const detailProjectTasks = detailTask ? allTasks.filter((task) => task.projectId === detailTask.projectId) : [];
@@ -300,10 +295,6 @@ export function ModelingScheduleBoard({ currentUser, data }: { currentUser: Auth
     () => buildCapacityRows(data.modelers, styleBoardMode === "approved" ? approvedTasks : tasks),
     [approvedTasks, data.modelers, styleBoardMode, tasks],
   );
-  const filteredStyleTasks = styleBoardMode === "approved" ? filteredApprovedTasks : filteredTasks;
-  const filteredProjectSummaries = useMemo(() => {
-    return projectSummaries.filter((project) => !visibleSearch || project.projectName.includes(visibleSearch));
-  }, [projectSummaries, visibleSearch]);
   const filteredMilestoneOverview = useMemo(() => {
     return filterMilestoneOverview(data.milestoneOverview, visibleSearch);
   }, [data.milestoneOverview, visibleSearch]);
@@ -576,9 +567,20 @@ export function ModelingScheduleBoard({ currentUser, data }: { currentUser: Auth
   function openTodo(todo: ModelingTodoItem) {
     setView("style-board");
     setStyleBoardMode("active");
+    setOpenedProject(todo);
     setSearch(todo.projectName);
     setConfirmationProjectId(todo.projectId);
     setDetailTaskId("");
+  }
+
+  function changeSearch(value: string) {
+    setOpenedProject(null);
+    setSearch(value);
+  }
+
+  function switchView(next: ModelingView) {
+    if (view !== next && openedProject) changeSearch("");
+    setView(next);
   }
 
   return (
@@ -658,7 +660,7 @@ export function ModelingScheduleBoard({ currentUser, data }: { currentUser: Auth
               </button>
               <div className="inline-flex h-10 rounded-lg bg-slate-100 p-1">
                 <button
-                  onClick={() => setView("milestones")}
+                  onClick={() => switchView("milestones")}
                   className={clsx(
                     "rounded-md px-3 text-sm font-semibold",
                     view === "milestones" ? "bg-white text-rose-700 shadow-sm" : "text-slate-500",
@@ -667,7 +669,7 @@ export function ModelingScheduleBoard({ currentUser, data }: { currentUser: Auth
                   里程碑
                 </button>
                 <button
-                  onClick={() => setView("style-board")}
+                  onClick={() => switchView("style-board")}
                   className={clsx(
                     "rounded-md px-3 text-sm font-semibold",
                     view === "style-board" ? "bg-white text-rose-700 shadow-sm" : "text-slate-500",
@@ -676,7 +678,7 @@ export function ModelingScheduleBoard({ currentUser, data }: { currentUser: Auth
                   款式看板
                 </button>
                 <button
-                  onClick={() => setView("profile")}
+                  onClick={() => switchView("profile")}
                   className={clsx(
                     "rounded-md px-3 text-sm font-semibold",
                     view === "profile" ? "bg-white text-rose-700 shadow-sm" : "text-slate-500",
@@ -689,7 +691,9 @@ export function ModelingScheduleBoard({ currentUser, data }: { currentUser: Auth
                 <Search className="pointer-events-none absolute left-3 top-1/2 -translate-y-1/2 text-slate-400" size={16} />
                 <input
                   value={search}
-                  onChange={(event) => setSearch(event.target.value)}
+                  type="search"
+                  aria-label="搜索建模排期"
+                  onChange={(event) => changeSearch(event.target.value)}
                   placeholder={
                     view === "milestones"
                       ? "搜索项目或阶段"
@@ -713,8 +717,11 @@ export function ModelingScheduleBoard({ currentUser, data }: { currentUser: Auth
           {view === "milestones" ? (
             <MilestoneOverviewView
               overview={filteredMilestoneOverview}
-              onOpenStyleBoard={(projectName) => {
-                setSearch(projectName);
+              onOpenStyleBoard={(card) => {
+                const projectTasks = allTasks.filter((task) => task.projectId === card.projectId);
+                setOpenedProject(card);
+                setSearch(card.projectName);
+                setStyleBoardMode(projectTasks.length && projectTasks.every((task) => task.status === "已通过") ? "approved" : "active");
                 setView("style-board");
               }}
             />
@@ -759,13 +766,26 @@ export function ModelingScheduleBoard({ currentUser, data }: { currentUser: Auth
                 </div>
               ) : null}
 
+              {visibleSearch && (
+                <div role="status" className="mt-4 flex flex-wrap items-center justify-between gap-2 border-y border-slate-200 py-3 text-sm text-slate-700">
+                  <span>
+                    {openedProject ? `${openedProject.projectName} · ${openedProject.styleCount ? `计划 ${openedProject.styleCount} 款` : "计划款数待补充"}。` : null}
+                    {filteredStyleTasks.length
+                      ? `当前筛选 ${filteredStyleTasks.length} 款，顶部统计为全组数据。`
+                      : filteredTasks.length || filteredApprovedTasks.length
+                        ? isApprovedStyleView ? "仅有排期中的款式。" : "匹配的款式均已通过。"
+                        : openedProject ? "建模任务尚未建档，请与产品组核对款式清单。" : "未找到匹配的款式。"}
+                  </span>
+                  <button type="button" className="font-semibold text-rose-700" onClick={() => changeSearch("")}>清除筛选</button>
+                </div>
+              )}
               <section className="mt-5 grid grid-cols-[minmax(0,1fr)_340px] gap-4 max-xl:grid-cols-1">
                 <StyleBoardByModeler
                   modelers={styleCapacityRows}
                   tasks={filteredStyleTasks}
                   mode={styleBoardMode}
-                  activeCount={tasks.length}
-                  approvedCount={approvedTasks.length}
+                  activeCount={filteredTasks.length}
+                  approvedCount={filteredApprovedTasks.length}
                   selectedTaskId={selectedTask?.id}
                   draftAssignments={draftAssignments}
                   onModeChange={handleStyleBoardModeChange}
@@ -1043,7 +1063,7 @@ function MilestoneOverviewView({
   onOpenStyleBoard,
 }: {
   overview: ModelingMilestoneOverview;
-  onOpenStyleBoard: (projectName: string) => void;
+  onOpenStyleBoard: (project: ModelingMilestoneCard) => void;
 }) {
   return (
     <section className="mt-5">
@@ -1090,7 +1110,7 @@ function MilestoneColumn({
   helper: string;
   tone: "danger" | "current" | "next";
   cards: ModelingMilestoneCard[];
-  onOpenStyleBoard: (projectName: string) => void;
+  onOpenStyleBoard: (project: ModelingMilestoneCard) => void;
 }) {
   const toneClass = {
     danger: "border-rose-200 bg-rose-50/60",
@@ -1116,7 +1136,7 @@ function MilestoneColumn({
       <div className="mt-3 grid gap-3">
         {cards.length > 0 ? (
           cards.map((card) => (
-            <MilestoneCard key={card.id} card={card} onOpenStyleBoard={() => onOpenStyleBoard(card.projectName)} />
+            <MilestoneCard key={card.id} card={card} onOpenStyleBoard={() => onOpenStyleBoard(card)} />
           ))
         ) : (
           <div className="rounded-lg border border-dashed border-slate-200 bg-white/70 px-3 py-10 text-center text-sm text-slate-400">

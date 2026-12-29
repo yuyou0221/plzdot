@@ -87,7 +87,7 @@ function isExcludedWeeklyTask(task: ProductGuideWeeklyTaskInput) {
   }
 
   const status = task.statusLabel ?? "";
-  return ["已完成", "已通过", "已处理", "完结", "暂停", "取消"].some((text) => status.includes(text)) || status === "完成";
+  return ["已完成", "延期完成", "已通过", "已处理", "完结", "暂停", "取消", "停用"].some((text) => status.includes(text)) || status === "完成";
 }
 
 function normalizeDateText(value?: string | null) {

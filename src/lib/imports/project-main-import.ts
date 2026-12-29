@@ -34,6 +34,9 @@ type ActualTaskFactsApplySummary = {
   actualRowsTotal: number;
   actualRowsMatched: number;
   actualRowsSkipped: number;
+  unmatchedProjectRows: number;
+  unmatchedTaskRows: number;
+  missingDateRows: number;
   actualFactsCreated: number;
   actualFactsUpdated: number;
   actualFactsSkippedExisting: number;
@@ -363,6 +366,9 @@ async function applyActualTaskFactsFromWorkbook(
     actualRowsTotal: actuals.length,
     actualRowsMatched: 0,
     actualRowsSkipped: 0,
+    unmatchedProjectRows: 0,
+    unmatchedTaskRows: 0,
+    missingDateRows: 0,
     actualFactsCreated: 0,
     actualFactsUpdated: 0,
     actualFactsSkippedExisting: 0,
@@ -423,6 +429,7 @@ async function applyActualTaskFactsFromWorkbook(
 
     if (!projectMatch.project) {
       result.actualRowsSkipped += 1;
+      result.unmatchedProjectRows += 1;
       pushSample(result.actualUnmatchedProjectSamples, {
         rowNumber,
         projectName,
@@ -440,6 +447,7 @@ async function applyActualTaskFactsFromWorkbook(
 
     if (!taskNo || taskNo < 1 || taskNo > 31) {
       result.actualRowsSkipped += 1;
+      result.unmatchedTaskRows += 1;
       pushSample(result.actualUnmatchedTaskSamples, {
         rowNumber,
         projectName,
@@ -454,6 +462,7 @@ async function applyActualTaskFactsFromWorkbook(
 
     if (!actualStartDate && !actualFinishDate && !expectedFinishDate) {
       result.actualRowsSkipped += 1;
+      result.missingDateRows += 1;
       pushSample(result.actualSkippedRowSamples, {
         rowNumber,
         projectName,

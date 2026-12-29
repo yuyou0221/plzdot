@@ -1,6 +1,7 @@
 import { NextResponse } from "next/server";
 import { requireApiRole } from "@/lib/auth/api";
 import { prisma } from "@/lib/db/prisma";
+import { shanghaiToday } from "@/lib/schedule-domain/business-date";
 import { officialScheduleRunWhere } from "@/lib/schedule-engine/official-runs";
 import { defaultScheduleEnginePort, runAndPersistScheduleAnalysis } from "@/lib/schedule-engine/service";
 
@@ -29,8 +30,7 @@ export async function POST(request: Request) {
     return NextResponse.json(
       {
         ok: false,
-        message:
-          "当前还没有可用数据库，无法保存测算批次。页面会继续使用样例数据；接上 PostgreSQL 后，这个按钮会把 JS 测算结果写回看板。",
+        message: "暂时无法连接数据库，未生成新的测算结果。请稍后重试。",
       },
       { status: 503 },
     );
@@ -38,6 +38,7 @@ export async function POST(request: Request) {
 
   try {
     const calculatedAt = await nextScheduleCalculatedAt();
+    const today = payload.today || shanghaiToday();
     const run = await prisma.scheduleRun.create({
       data: {
         runName: `手动测算 ${new Date().toLocaleString("zh-CN", { hour12: false })}`,
@@ -48,7 +49,7 @@ export async function POST(request: Request) {
         inputSnapshot: {
           source: payload.source ?? "manual",
           projectIds: payload.projectIds ?? [],
-          today: payload.today ?? new Date().toISOString().slice(0, 10),
+          today,
         },
         runStatus: "进行中",
         calculatedAt,
@@ -57,7 +58,7 @@ export async function POST(request: Request) {
 
     const analysis = await runAndPersistScheduleAnalysis(run.id, {
       projectIds: payload.projectIds,
-      today: payload.today,
+      today,
     });
     const result = analysis.payload;
 
@@ -83,7 +84,7 @@ export async function POST(request: Request) {
         message:
           error instanceof Error && error.message
             ? `测算未完成：${error.message}`
-            : "当前没有可用数据库，无法保存测算批次。页面会继续使用样例数据。",
+            : "未完成测算，请检查数据库连接后重试。",
       },
       { status: 503 },
     );

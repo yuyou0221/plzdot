@@ -32,6 +32,10 @@ const decimalFormatter = new Intl.NumberFormat("zh-CN", {
 export function FinanceEstimationPage({ currentUser, data }: FinanceEstimationPageProps) {
   const blockedProjects = data.projects.filter((project) => !project.isExcluded && project.estimatedRevenue === null);
   const negativeInventoryProjects = data.projects.filter((project) => !project.isExcluded && project.hasNegativeInventory);
+  const active = data.projects.filter((project) => !project.isExcluded);
+  const orders = active.filter(({ actualFact }) => actualFact.totalOrderQuantity !== null).length;
+  const sales = active.filter(({ actualFact }) => actualFact.actualSales !== null).length;
+  const development = active.filter(({ actualFact }) => actualFact.actualDevelopmentCost !== null).length;
 
   return (
     <div className="min-h-screen bg-[#f3f6f8] text-slate-950">
@@ -46,15 +50,13 @@ export function FinanceEstimationPage({ currentUser, data }: FinanceEstimationPa
           <AccountPanel currentUser={currentUser} />
         </aside>
 
-        <main className="px-6 py-6 max-md:px-4">
+        <main className="min-w-0 px-6 py-6 max-md:px-4">
           <section className="rounded-lg border border-slate-200 bg-white p-5 shadow-sm">
             <div className="flex flex-wrap items-start justify-between gap-4">
               <div>
                 <p className="text-sm font-semibold text-rose-600">财务测算</p>
                 <h2 className="mt-1 text-2xl font-black text-slate-950">年度项目营收与当前盈亏测算</h2>
-                <p className="mt-2 max-w-3xl text-sm leading-6 text-slate-500">
-                  读取项目主数据，按规格、零售价、统一折扣和项目等级预测销量计算理论营收；同时维护项目级实际开发成本、实际单件生产成本、订单、销量、渠道样品和展示盒数据，形成更接近真实经营结果的项目测算。
-                </p>
+                <a className="mt-2 inline-block text-sm font-semibold text-rose-700 hover:underline" href="#finance-projects">查看项目明细</a>
               </div>
               <div className="rounded-lg border border-slate-200 bg-slate-50 px-4 py-3 text-sm text-slate-600">
                 <div className="font-semibold text-slate-900">核心公式</div>
@@ -65,6 +67,23 @@ export function FinanceEstimationPage({ currentUser, data }: FinanceEstimationPa
 
             <YearTabs availableYears={data.availableYears} selectedYear={data.selectedYear} />
 
+            <div className="mt-4 text-sm text-slate-700">
+              实际数据已录入：订单 {orders}/{active.length} · 销量 {sales}/{active.length} · 开发成本 {development}/{active.length}
+              {Math.min(orders, sales, development) < active.length && (
+                <p className="mt-1 text-amber-800">未录入的订单、销量和实际开发成本暂按 0 计算，当前盈亏为试算值。</p>
+              )}
+            </div>
+            {negativeInventoryProjects.length > 0 && (
+              <div className="mt-3 flex flex-wrap items-center gap-2 border-l-4 border-red-500 bg-red-50 px-3 py-2 text-sm text-red-900">
+                <AlertTriangle size={16} />
+                <strong>{negativeInventoryProjects.length} 个项目库存为负，负库存成本可能高估当前盈亏。请核对：</strong>
+                {negativeInventoryProjects.map((project) => (
+                  <Link key={project.projectId} href={`/finance/projects/${project.projectId}`} className="font-semibold underline">
+                    {project.projectName}（{numberFormatter.format(project.totalInventory)} 件）
+                  </Link>
+                ))}
+              </div>
+            )}
             <div className="mt-5 grid gap-3 lg:grid-cols-4">
               <MetricCard
                 icon={<CircleDollarSign size={18} />}
@@ -97,7 +116,7 @@ export function FinanceEstimationPage({ currentUser, data }: FinanceEstimationPa
                 icon={<CircleDollarSign size={18} />}
                 label="实际营收"
                 value={formatWan(data.summary.totalActualRevenueWan)}
-                helper={`${data.summary.actualCalculatedProjectCount} 个项目可计算当前盈亏`}
+                helper={`${sales} 个项目已录入销量`}
               />
               <MetricCard
                 icon={<TrendingDown size={18} />}
@@ -192,18 +211,6 @@ export function FinanceEstimationPage({ currentUser, data }: FinanceEstimationPa
                 <div>
                   <h3 className="font-black">有 {blockedProjects.length} 个项目暂时无法做理论营收测算</h3>
                   <p className="mt-1 text-sm leading-6">常见原因是项目缺少规格、零售价、项目等级，或该等级预测销量还没有配置。</p>
-                </div>
-              </div>
-            </section>
-          ) : null}
-
-          {negativeInventoryProjects.length > 0 ? (
-            <section className="mt-5 rounded-lg border border-red-200 bg-red-50 p-4 text-red-950">
-              <div className="flex items-start gap-3">
-                <AlertTriangle className="mt-0.5 shrink-0" size={18} />
-                <div>
-                  <h3 className="font-black">有 {negativeInventoryProjects.length} 个项目总库存为负</h3>
-                  <p className="mt-1 text-sm leading-6">系统不会阻止保存，但这通常说明总订单、实际销量或渠道样品量需要复核。</p>
                 </div>
               </div>
             </section>

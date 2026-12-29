@@ -8,6 +8,7 @@ export const runtime = "nodejs";
 
 type UpdateProjectRequest = {
   plannedLaunchDate?: string;
+  reason?: string;
   routeType?: string;
   projectTeamId?: string;
 };
@@ -38,6 +39,7 @@ export async function PATCH(request: Request, context: { params: Promise<{ id: s
 
   const plannedLaunchDate =
     payload.plannedLaunchDate === undefined ? undefined : parseDateOnly(payload.plannedLaunchDate);
+  const reason = typeof payload.reason === "string" ? payload.reason.trim() : "";
 
   if (payload.plannedLaunchDate !== undefined && !plannedLaunchDate) {
     return NextResponse.json({ ok: false, message: "请填写有效的计划上线日期。" }, { status: 400 });
@@ -71,6 +73,10 @@ export async function PATCH(request: Request, context: { params: Promise<{ id: s
         ? await tx.project.findUnique({ where: { id }, select: { id: true, plannedLaunchDate: true, projectName: true } })
         : null;
 
+      if (existingProject && plannedLaunchDate && formatDate(plannedLaunchDate) > formatDate(existingProject.plannedLaunchDate) && !reason) {
+        throw new MutationError("计划上线延后时必须填写调整原因。", 400);
+      }
+
       const updatedProject = await tx.project.update({
         where: { id },
         data,
@@ -98,6 +104,7 @@ export async function PATCH(request: Request, context: { params: Promise<{ id: s
               source: "project-patch",
               adjustmentType: "表格视图规划调整",
               cardType: "表格视图项目行",
+              reason: reason || undefined,
               createdBy: auth.user.id,
               createdByName: auth.user.name ?? auth.user.loginName ?? "项目排期页面",
             })

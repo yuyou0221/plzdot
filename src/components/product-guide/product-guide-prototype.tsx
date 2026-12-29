@@ -1,6 +1,7 @@
 ﻿"use client";
 
-import { useEffect, useMemo, useState } from "react";
+import { useEffect, useMemo, useState, useTransition } from "react";
+import { useRouter } from "next/navigation";
 import {
   AlertTriangle,
   ArrowRight,
@@ -21,29 +22,15 @@ import { AppSideNav } from "@/components/layout/app-side-nav";
 import type { AuthUser } from "@/lib/auth/permissions";
 import { classifyProductGuideWeeklyTask, currentProductGuideWeekWindow } from "@/lib/product-guide-weekly-work";
 import type { ProductGuideStyleSummary } from "@/lib/product-guide-types";
-import type { ProjectCard, ScheduleTaskRow, ScheduleWorkbenchData } from "@/lib/sample-schedule";
+import type { ProjectCard } from "@/lib/sample-schedule";
+import type { ProductGuidePageData as ProductGuidePrototypeScheduleData } from "@/lib/product-guide-prototype-data";
+import { scheduleMilestones } from "@/lib/schedule-domain/milestones";
 
 type PageKey = "workbench" | "plan" | "forecast" | "week" | "detail";
 type WorkbenchPageKey = "task" | "messages" | "approval";
 type RiskLevel = "done" | "doneLate" | "normal" | "risk" | "delay";
 
-type ProductGuidePrototypeScheduleData = ScheduleWorkbenchData & {
-  productGuideProjectMasters?: Record<string, ProductGuideProjectMaster>;
-  productGuideStyleSummaries?: ProductGuideStyleSummary[];
-};
-
-type ProductGuideProjectMaster = {
-  projectId: string;
-  projectCode?: string;
-  projectName: string;
-  licensorName?: string;
-  ipName?: string;
-  productType?: string;
-  productLine?: string;
-  projectTeamName?: string;
-  projectOwnerName?: string;
-  artOwnerName?: string;
-};
+type ScheduleTaskRow = ProductGuidePrototypeScheduleData["scheduleTasks"][number];
 
 type PrototypeProject = {
   id: string;
@@ -279,10 +266,9 @@ type StyleListDraftRow = {
   notes: string;
 };
 
-const milestones = ["原画里程碑", "建模里程碑", "红蜡里程碑", "平面里程碑", "产前里程碑", "大货里程碑"];
+const milestones = [...scheduleMilestones];
 const fallbackMonths = ["26年5月", "26年6月", "26年7月", "26年8月", "26年9月", "26年10月", "26年11月"];
 
-const taskOperationSourceLabel = "任务处理.xlsx";
 const standardTaskNos = Array.from({ length: 31 }, (_, index) => index + 1);
 
 const taskOperationConfig: Record<number, { taskName: string; operations: TaskOperation[] }> = {
@@ -300,7 +286,7 @@ const taskOperationConfig: Record<number, { taskName: string; operations: TaskOp
   12: taskOps("成本核算确认", ["开始", "结束"]),
   13: taskOps("水贴AI文档制作", ["开始", "结束"]),
   14: taskOps("拆件确认", ["开始", "结束"]),
-  15: taskOps("白蜡送审", ["开始", "提交送审记录", "结束"]),
+  15: taskOps("白蜡送审", ["开始", "填写送审草稿", "结束"]),
   16: taskOps("包装设计", ["开始", "结束"]),
   17: taskOps("红蜡确认", ["开始", "记录审核意见", "结束"]),
   18: taskOps("样品制作", ["开始", "结束"]),
@@ -368,8 +354,8 @@ function operationKind(label: string): TaskOperationKind {
 }
 
 function operationHelper(label: string) {
-  if (label === "开始") return "写入 task_started，并在任务 7 / 10 时联动建模启动。";
-  if (label === "完成" || label === "结束") return "写入 task_completed，记录实际完成日期。";
+  if (label === "开始") return "登记实际开始日期。";
+  if (label === "完成" || label === "结束") return "登记实际完成日期。";
   if (label.includes("上传")) return "上传附件后续走独立附件接口，本轮不写项目排期。";
   if (label.includes("建模款式")) return "打开建模款式清单大弹窗，提交给建模排期。";
   if (label.includes("审核") || label.includes("送审")) return "任务送审会写入 task_submitted_for_review；普通附件记录不代表任务完成。";
@@ -381,14 +367,14 @@ function operationAvailability(project: PrototypeProject, task: PrototypeTask, o
     const missingIdentityReason = missingTaskIdentityReason(project, task);
     if (missingIdentityReason) return { canRun: false, reason: missingIdentityReason };
     if (isCancelledStatus(task.status)) return { canRun: false, reason: "当前任务已取消，不能继续上传附件。" };
-    return { canRun: true, reason: "上传或登记附件；本动作不向项目排期发送任务事实事件。" };
+    return { canRun: true, reason: "附件关联仅在本页暂存。" };
   }
 
   if (operation.kind === "review") {
     const missingIdentityReason = missingTaskIdentityReason(project, task);
     if (missingIdentityReason) return { canRun: false, reason: missingIdentityReason };
     if (isCancelledStatus(task.status)) return { canRun: false, reason: "当前任务已取消，不能继续记录审核 / 送审。" };
-    return { canRun: true, reason: "记录审核 / 送审事实；任务完成仍需单独点击完成。" };
+    return { canRun: true, reason: "仅暂存草稿，正式送审请使用“送审”。" };
   }
 
   if (operation.label !== "开始" && operation.label !== "完成") {
@@ -802,7 +788,7 @@ function taskAttachmentKey(project: PrototypeProject, task: PrototypeTask) {
 function buildAttachmentIntegrationLog(project: PrototypeProject, task: PrototypeTask, operation: TaskOperation, attachments: TaskAttachmentDraft[]): IntegrationLog {
   return {
     title: operation.label,
-    summary: `已记录 ${attachments.length} 个附件；该动作不写入项目排期任务事实。`,
+    summary: `本页暂存了 ${attachments.length} 个附件关联，离开工作台后关联会丢失。`,
     exchanges: [
       {
         label: `${operation.label} -> 产品组附件记录`,
@@ -849,7 +835,7 @@ function defaultTaskReviewRecordDraft() {
 function buildReviewRecordIntegrationLog(project: PrototypeProject, task: PrototypeTask, record: TaskReviewRecord): IntegrationLog {
   return {
     title: record.operationLabel,
-    summary: "已记录审核 / 送审事实；该动作不写入项目排期任务事实。",
+    summary: "审核记录仅在本页暂存，离开工作台后会丢失，未提交送审。",
     exchanges: [
       {
         label: `${record.operationLabel} -> 产品组审核记录`,
@@ -875,7 +861,7 @@ function buildReviewRecordIntegrationLog(project: PrototypeProject, task: Protot
         status: 200,
         response: {
           ok: true,
-          message: "产品组工作台已记录审核 / 送审事实。",
+          message: "审核草稿仅在本页暂存，未提交送审。",
         },
       },
     ],
@@ -1130,6 +1116,8 @@ function quickTaskActionHelper(action: QuickTaskAction) {
 function quickTaskActionDisabledReason(action: QuickTaskAction, draft: TaskOperationDraft, project: PrototypeProject, task: PrototypeTask) {
   const identityReason = missingTaskIdentityReason(project, task);
   if (identityReason) return identityReason;
+  if (isCancelledStatus(task.status) || task.status.includes("停用")) return "当前任务不可操作。";
+  if (action !== "note" && (isDoneStatus(task.status) || task.actualFinish)) return "该任务已完成。";
   if (action === "expected-finish" && !draft.expectedFinishDate) return "请先填写预计完成日期。";
   if (action === "block" && !draft.blockReason.trim()) return "请先填写阻塞原因。";
   if (action === "submit-review" && !draft.submittedAt) return "请先填写送审日期。";
@@ -1185,7 +1173,6 @@ function buildQuickTaskFactRequest(
   }
 
   return taskFactEventRequest(project, task, operatorId, operatorName, "task_note_updated", {
-    status: task.status,
     note: baseNote,
   });
 }
@@ -1193,7 +1180,9 @@ function buildQuickTaskFactRequest(
 function summarizeIntegrationLog(log: IntegrationLog) {
   const failedExchange = log.exchanges.find((exchange) => !exchange.ok);
   if (failedExchange) {
-    return `${failedExchange.label} 未成功，返回状态 ${failedExchange.status || "ERR"}；请展开下方接口详情查看原因。`;
+    const saved = log.exchanges.filter((exchange) => exchange.ok).map((exchange) => exchange.label);
+    const reason = textOrUndefined(failedExchange.response.message) ?? "请查看下方提交详情。";
+    return `${saved.length ? `${saved.join("、")}已成功。` : ""}${failedExchange.label}未成功：${reason}`;
   }
 
   const scheduleExchange = log.exchanges.find((exchange) => exchange.path.includes("/api/schedule/task-fact-events"));
@@ -1204,13 +1193,12 @@ function summarizeIntegrationLog(log: IntegrationLog) {
     const taskNo = numberOrUndefined(scheduleExchange.payload?.taskNo);
     const taskName = textOrUndefined(scheduleExchange.payload?.taskName);
     const taskLabel = taskNo ? `#${taskNo}${taskName ? ` ${taskName}` : ""}` : "当前任务";
-    const projectTaskId = textOrUndefined(scheduleExchange.response.projectTaskId);
     const recalculation = isRecord(scheduleExchange.response.recalculation) ? scheduleExchange.response.recalculation : undefined;
     const recalculationStatus = textOrUndefined(recalculation?.status);
     const recalculationMessage = textOrUndefined(recalculation?.message);
     const recalculationText =
       recalculationStatus === "success"
-        ? `已完成项目排期重算${textOrUndefined(scheduleExchange.response.scheduleRunId) ? `（批次 ${scheduleExchange.response.scheduleRunId}）` : ""}。`
+        ? "排期已重算。"
         : recalculationStatus === "failed"
           ? `任务事实已写入，但重算失败：${recalculationMessage ?? "请联系中控检查排期内核"}。`
           : recalculationStatus === "skipped"
@@ -1218,10 +1206,9 @@ function summarizeIntegrationLog(log: IntegrationLog) {
             : scheduleExchange.response.needsRecalculation === true
               ? "已标记需要重算。"
               : "";
-    const projectTaskText = projectTaskId ? `任务记录：${projectTaskId}。` : "";
     const modelingText = modelingExchange ? "同时已通知建模排期。" : "";
 
-    return `已发送给项目排期：${taskLabel} / ${operationEventLabel(eventType)}。${projectTaskText}${recalculationText}${modelingText}`;
+    return `${taskLabel} · ${operationEventLabel(eventType)}已保存。${recalculationText}${modelingText}`;
   }
 
   if (modelingExchange) {
@@ -1269,109 +1256,38 @@ function applyTaskFactExchangeToScheduleRows(rows: ScheduleTaskRow[], exchange: 
     changed = true;
     const nextProjectTaskId = responseProjectTaskId ?? row.projectTaskId;
 
+    // Until a successful run is available, apply saved facts only, never local risk or forecast estimates.
+    const updated = { ...row, projectTaskId: nextProjectTaskId };
     if (eventType === "task_started") {
-      const actualStartDate = textOrUndefined(payload.actualStartDate) ?? row.actualStartDate;
-      const status = textOrUndefined(payload.status) ?? "进行中";
-
       return {
-        ...row,
-        projectTaskId: nextProjectTaskId,
-        actualStartDate,
-        taskStatus: status,
-        shouldStartLabel: status,
-        impactStatus: status,
-        inferredCompletedLabel: "",
-        inferredCompletionDate: "",
+        ...updated,
+        actualStartDate: textOrUndefined(payload.actualStartDate) ?? row.actualStartDate,
+        taskStatus: textOrUndefined(payload.status) ?? "进行中",
       };
     }
 
     if (eventType === "task_completed") {
-      const actualFinishDate = textOrUndefined(payload.actualFinishDate) ?? todayDateOnly();
-      const actualStartDate = textOrUndefined(payload.actualStartDate) ?? row.actualStartDate;
-
       return {
-        ...row,
-        projectTaskId: nextProjectTaskId,
-        actualStartDate,
-        actualFinishDate,
+        ...updated,
+        actualStartDate: textOrUndefined(payload.actualStartDate) ?? row.actualStartDate,
+        actualFinishDate: textOrUndefined(payload.actualFinishDate) ?? todayDateOnly(),
         taskStatus: "已完成",
-        shouldStartLabel: "已完成",
-        impactStatus: "已完成",
-        inferredCompletedLabel: "已完成",
-        inferredCompletionDate: actualFinishDate,
-        progressForecastFinishDate: actualFinishDate,
-        calculatedFinishDate: actualFinishDate,
-        riskLevel: "done" as RiskLevel,
-        riskText: "产品组工作指引已记录任务完成事实。",
       };
     }
 
-    if (eventType === "task_expected_finish_updated") {
-      const expectedFinishDate = textOrUndefined(payload.expectedFinishDate) ?? row.expectedFinishDate;
+    if (eventType === "task_note_updated") return updated;
 
+    const statuses: Record<string, string> = {
+      task_expected_finish_updated: "进行中",
+      task_blocked: "阻塞",
+      task_unblocked: "进行中",
+      task_submitted_for_review: "送审中",
+    };
+    if (statuses[eventType]) {
       return {
-        ...row,
-        projectTaskId: nextProjectTaskId,
-        expectedFinishDate,
-        progressForecastFinishDate: expectedFinishDate || row.progressForecastFinishDate,
-        calculatedFinishDate: expectedFinishDate || row.calculatedFinishDate,
-        taskStatus: "进行中",
-        shouldStartLabel: "进行中",
-        impactStatus: "进行中",
-        riskText: textOrUndefined(payload.note) ?? "产品组工作指引已更新预计完成日期。",
-      };
-    }
-
-    if (eventType === "task_blocked") {
-      const expectedFinishDate = textOrUndefined(payload.expectedFinishDate) ?? row.expectedFinishDate;
-
-      return {
-        ...row,
-        projectTaskId: nextProjectTaskId,
-        expectedFinishDate,
-        taskStatus: "阻塞",
-        shouldStartLabel: "阻塞",
-        impactStatus: "阻塞",
-        riskLevel: "delay" as RiskLevel,
-        riskText: textOrUndefined(payload.blockReason) ?? textOrUndefined(payload.note) ?? "产品组工作指引已标记阻塞。",
-      };
-    }
-
-    if (eventType === "task_unblocked") {
-      const expectedFinishDate = textOrUndefined(payload.expectedFinishDate) ?? row.expectedFinishDate;
-
-      return {
-        ...row,
-        projectTaskId: nextProjectTaskId,
-        expectedFinishDate,
-        taskStatus: "进行中",
-        shouldStartLabel: "进行中",
-        impactStatus: "进行中",
-        riskLevel: "normal" as RiskLevel,
-        riskText: textOrUndefined(payload.note) ?? "产品组工作指引已解除阻塞。",
-      };
-    }
-
-    if (eventType === "task_submitted_for_review") {
-      const expectedFinishDate = textOrUndefined(payload.expectedFinishDate) ?? row.expectedFinishDate;
-
-      return {
-        ...row,
-        projectTaskId: nextProjectTaskId,
-        expectedFinishDate,
-        taskStatus: "送审中",
-        shouldStartLabel: "送审中",
-        impactStatus: "送审中",
-        riskText: textOrUndefined(payload.note) ?? `产品组工作指引已记录送审：${textOrUndefined(payload.reviewTarget) ?? "审核方"}。`,
-      };
-    }
-
-    if (eventType === "task_note_updated") {
-      return {
-        ...row,
-        projectTaskId: nextProjectTaskId,
-        taskStatus: textOrUndefined(payload.status) ?? row.taskStatus,
-        riskText: textOrUndefined(payload.note) ?? row.riskText,
+        ...updated,
+        expectedFinishDate: textOrUndefined(payload.expectedFinishDate) ?? row.expectedFinishDate,
+        taskStatus: textOrUndefined(payload.status) ?? statuses[eventType],
       };
     }
 
@@ -1472,7 +1388,7 @@ function scheduleTaskToPrototypeTask(row: ScheduleTaskRow, owners: { productOwne
     projectTaskId: textOrUndefined(row.projectTaskId),
     no: row.taskNo,
     name: row.taskName || `任务 ${row.taskNo}`,
-    milestone: row.milestoneType || milestoneByTaskNoLabel(row.taskNo),
+    milestone: row.milestoneType,
     owner: ownerForTaskNo(row.taskNo, owners),
     plannedStart,
     forecastStart,
@@ -1639,7 +1555,7 @@ function buildGuideTasksFromProjects(projects: PrototypeProject[]): GuideTask[] 
     }
   }
 
-  return rows.sort(sortGuideTasks).slice(0, 160);
+  return rows.sort(sortGuideTasks);
 }
 
 function buildReturnMessages(): ReturnMessage[] {
@@ -1868,7 +1784,7 @@ function isDoneStatus(status: string) {
     lowerText === "done" ||
     text === "完成" ||
     text === "通过" ||
-    text.includes("已完成") ||
+    text.includes("已完成") || text === "延期完成" ||
     text.includes("已通过") ||
     text.includes("送审通过")
   );
@@ -1876,6 +1792,10 @@ function isDoneStatus(status: string) {
 
 function isCancelledStatus(status: string) {
   return status.includes("取消") || status.toLowerCase() === "cancelled";
+}
+
+function isQueueTask(task: PrototypeTask) {
+  return !task.actualFinish && !isDoneStatus(task.status) && !isCancelledStatus(task.status) && !task.status.includes("停用");
 }
 
 function isBlockedStatus(status: string) {
@@ -1991,15 +1911,6 @@ function formatDisplayDateTime(value?: string) {
   return date.toLocaleString("zh-CN", { hour12: false, month: "2-digit", day: "2-digit", hour: "2-digit", minute: "2-digit" });
 }
 
-function milestoneByTaskNoLabel(taskNo: number) {
-  if (taskNo <= 6) return "原画里程碑";
-  if (taskNo <= 13) return "建模里程碑";
-  if (taskNo <= 18) return "红蜡里程碑";
-  if (taskNo <= 22) return "平面里程碑";
-  if (taskNo <= 26) return "产前里程碑";
-  return "大货里程碑";
-}
-
 const emptyTask: PrototypeTask = {
   id: "empty-task",
   projectTaskId: undefined,
@@ -2074,6 +1985,8 @@ export function ProductGuidePrototype({
   scheduleData: ProductGuidePrototypeScheduleData;
   formal?: boolean;
 }) {
+  const router = useRouter();
+  const [refreshing, startRefresh] = useTransition();
   const [activePage, setActivePage] = useState<PageKey>("workbench");
   const [workbenchPage, setWorkbenchPage] = useState<WorkbenchPageKey>("task");
   const [activeTeam, setActiveTeam] = useState("");
@@ -2081,7 +1994,8 @@ export function ProductGuidePrototype({
   const [selectedTaskNo, setSelectedTaskNo] = useState(0);
   const [riskOnly, setRiskOnly] = useState(false);
   const [search, setSearch] = useState("");
-  const [localScheduleTasks, setLocalScheduleTasks] = useState<ScheduleTaskRow[]>(() => scheduleData.scheduleTasks);
+  const [taskOverlay, setTaskOverlay] = useState<{ source: ScheduleTaskRow[]; rows: ScheduleTaskRow[] } | null>(null);
+  const localScheduleTasks = taskOverlay?.source === scheduleData.scheduleTasks ? taskOverlay.rows : scheduleData.scheduleTasks;
   const [localStyleSummaries, setLocalStyleSummaries] = useState<ProductGuideStyleSummary[]>(() => scheduleData.productGuideStyleSummaries ?? []);
   const effectiveScheduleData = useMemo(
     () => ({
@@ -2093,11 +2007,10 @@ export function ProductGuidePrototype({
   );
   const projects = useMemo(() => buildProjectsFromScheduleData(effectiveScheduleData), [effectiveScheduleData]);
   const teamOptions = useMemo(() => uniqueStrings(projects.map((project) => project.team)), [projects]);
-  const effectiveTeam = activeTeam || teamOptions[0] || "无任务";
-  const boardMonths = scheduleData.months.length > 0 ? scheduleData.months : fallbackMonths;
+  const effectiveTeam = teamOptions.includes(activeTeam) ? activeTeam : teamOptions[0] || "无任务";
+  const boardMonths = formal || scheduleData.months.length > 0 ? scheduleData.months : fallbackMonths;
   const boardMilestones = scheduleData.milestones.length > 0 ? scheduleData.milestones : milestones;
-  const guideTasks = useMemo(() => buildGuideTasksFromProjects(projects), [projects]);
-  const fallbackReturnMessages = useMemo(() => buildReturnMessages(), []);
+  const fallbackReturnMessages = useMemo(() => formal ? [] : buildReturnMessages(), [formal]);
   const [liveReturnMessages, setLiveReturnMessages] = useState<ReturnMessage[]>([]);
   const [handledReturnMessageIds, setHandledReturnMessageIds] = useState<string[]>([]);
   const [returnMessageSource, setReturnMessageSource] = useState("正在读取建模回传");
@@ -2124,20 +2037,22 @@ export function ProductGuidePrototype({
     () =>
       projects.filter((project) => {
         const matchesTeam = project.team === effectiveTeam;
-        const matchesSearch = !search.trim() || project.name.includes(search.trim()) || project.code.includes(search.trim());
-        const matchesRisk = !riskOnly || project.riskLabel.includes("延期") || project.riskLabel.includes("风险") || project.riskLabel.includes("后移");
+        const query = search.trim().toLowerCase();
+        const matchesSearch = !query || [project.name, project.code, project.ip].some((value) => value.toLowerCase().includes(query));
+        const matchesRisk = !riskOnly || project.riskLabel === riskLabelFromLevel("risk") || project.riskLabel === riskLabelFromLevel("delay");
 
         return matchesTeam && matchesSearch && matchesRisk;
       }),
     [effectiveTeam, projects, riskOnly, search],
   );
-  const selectedProject = projects.find((project) => project.id === selectedProjectId) ?? teamProjects[0] ?? projects[0] ?? emptyProject;
+  const selectedProject = teamProjects.find((project) => project.id === selectedProjectId)
+    ?? teamProjects.find((project) => project.tasks.some(isQueueTask)) ?? teamProjects[0] ?? emptyProject;
   const selectedTask =
-    selectedProject.tasks.find((task) => task.no === selectedTaskNo) ??
-    selectedProject.tasks.find((task) => !isDoneStatus(task.status)) ??
+    selectedProject.tasks.find((task) => selectedProject.id === selectedProjectId && task.no === selectedTaskNo) ??
+    selectedProject.tasks.find(isQueueTask) ??
     selectedProject.tasks[0] ??
     emptyTask;
-  const visibleGuideTasks = guideTasks.filter((task) => teamProjects.some((project) => project.id === task.projectId));
+  const visibleGuideTasks = useMemo(() => buildGuideTasksFromProjects(teamProjects), [teamProjects]);
   const teamProjectCards = useMemo(() => {
     const visibleProjectIds = new Set(teamProjects.map((project) => project.id));
     return scheduleData.projectCards.filter((card) => visibleProjectIds.has(card.projectId));
@@ -2164,6 +2079,7 @@ export function ProductGuidePrototype({
   }, [projects]);
 
   function openProject(projectId: string) {
+    if (projectId !== selectedProjectId) setSelectedTaskNo(0);
     setSelectedProjectId(projectId);
     setActivePage("detail");
   }
@@ -2180,18 +2096,32 @@ export function ProductGuidePrototype({
   }
 
   function mergeTaskFactLog(log: IntegrationLog) {
-    setLocalScheduleTasks((current) => applyTaskFactLogToScheduleRows(current, log));
+    const saved = log.exchanges.find((exchange) => exchange.ok && exchange.path.includes("/api/schedule/task-fact-events"));
+    if (!saved) return;
+    // Retain the default selection without taking focus back from a later explicit selection.
+    if (saved.payload?.projectId === selectedProject.id && saved.payload.taskNo === selectedTask.no) {
+      setSelectedProjectId((current) => current || selectedProject.id);
+      setSelectedTaskNo((current) => current || selectedTask.no);
+    }
+    if (saved.response.duplicate || (isRecord(saved.response.recalculation) && saved.response.recalculation.status === "success")) {
+      startRefresh(() => router.refresh());
+      return;
+    }
+    setTaskOverlay({
+      source: scheduleData.scheduleTasks,
+      rows: applyTaskFactLogToScheduleRows(localScheduleTasks, log),
+    });
   }
 
   return (
     <div className="min-h-screen bg-[#f4f6f8] text-slate-950">
       <div className="grid min-h-screen grid-cols-[232px_minmax(0,1fr)] max-lg:grid-cols-1">
-        <aside className="border-r border-slate-200 bg-white px-4 py-5 max-lg:border-b max-lg:border-r-0">
-          <div className="border-b border-slate-200 pb-4">
+        <aside className="min-w-0 border-r border-slate-200 bg-white px-4 py-5 max-lg:border-b max-lg:border-r-0 max-lg:py-2">
+          <div className="border-b border-slate-200 pb-4 max-lg:hidden">
             <div className="text-lg font-semibold">产品组工作指引</div>
-            <div className="mt-1 text-sm text-slate-500">{formal ? "正式工作页" : `五页原型 · ${currentUserName}`}</div>
+            <div className="mt-1 text-sm text-slate-500">{formal ? currentUserName : `五页原型 · ${currentUserName}`}</div>
           </div>
-          <div className="mt-4 grid gap-2">
+          <div className="flex gap-1 overflow-x-auto lg:mt-4 lg:grid lg:gap-2">
             {pages.map((page) => {
               const Icon = page.icon;
 
@@ -2201,26 +2131,27 @@ export function ProductGuidePrototype({
                   type="button"
                   onClick={() => setActivePage(page.key)}
                   className={clsx(
-                    "flex h-10 items-center gap-2 rounded-lg px-3 text-sm font-semibold transition",
+                    "flex h-10 shrink-0 items-center gap-2 rounded-lg px-3 text-sm font-semibold transition",
                     activePage === page.key ? "bg-rose-50 text-rose-700" : "text-slate-600 hover:bg-slate-50",
                   )}
                 >
-                  <Icon size={16} />
+                  <Icon size={16} className="max-lg:hidden" />
                   {page.label}
                 </button>
               );
             })}
           </div>
-          <div className="mt-5 border-t border-slate-200 pt-4">
-            <div className="mb-2 px-1 text-xs font-medium text-slate-500">其他模块</div>
+          <div className="lg:mt-5 lg:border-t lg:border-slate-200 lg:pt-4">
+            <div className="mb-2 px-1 text-xs font-medium text-slate-500 max-lg:hidden">其他模块</div>
             <AppSideNav currentPath="/product-guide" currentUser={currentUser} />
           </div>
-          <div className="mt-5 rounded-lg border border-slate-200 p-3">
+          <div className="mt-2 rounded-lg border-slate-200 max-lg:flex max-lg:items-center max-lg:gap-3 lg:mt-5 lg:border lg:p-3">
             <div className="text-xs font-medium text-slate-500">项目组</div>
             <select
               value={effectiveTeam}
-              onChange={(event) => setActiveTeam(event.target.value)}
-              className="mt-2 h-9 w-full rounded-md border border-slate-200 bg-white px-2 text-sm font-semibold text-slate-800 outline-none focus:border-rose-300 focus:ring-2 focus:ring-rose-100"
+              aria-label="项目组"
+              onChange={(event) => { setActiveTeam(event.target.value); setSelectedProjectId(""); setSelectedTaskNo(0); }}
+              className="h-9 flex-1 rounded-md border border-slate-200 bg-white px-2 text-sm font-semibold text-slate-800 outline-none focus:border-rose-300 focus:ring-2 focus:ring-rose-100 lg:mt-2 lg:w-full"
             >
               {(teamOptions.length > 0 ? teamOptions : ["无任务"]).map((team) => (
                 <option key={team}>{team}</option>
@@ -2233,7 +2164,7 @@ export function ProductGuidePrototype({
           <header className="flex flex-wrap items-center justify-between gap-3">
             <div>
               <h1 className="text-2xl font-semibold tracking-tight">{pages.find((page) => page.key === activePage)?.label}</h1>
-              <div className="mt-1 text-sm text-slate-500">{effectiveTeam} / {teamProjects.length} 个项目 / 任务来自项目排期：{scheduleData.sourceLabel}</div>
+              <div className="mt-1 text-sm text-slate-500" role="status">{effectiveTeam} / {teamProjects.length} 个项目 / {refreshing ? "正在同步最新排期…" : scheduleData.sourceLabel}</div>
             </div>
             <div className="flex flex-wrap items-center gap-2">
               <label className="relative">
@@ -2241,7 +2172,9 @@ export function ProductGuidePrototype({
                 <input
                   value={search}
                   onChange={(event) => setSearch(event.target.value)}
-                  placeholder="搜索项目"
+                  type="search"
+                  aria-label="搜索产品组项目"
+                  placeholder="搜索项目名称、编号或 IP"
                   className="h-9 w-56 rounded-lg border border-slate-200 bg-white pl-8 pr-3 text-sm outline-none focus:border-rose-300 focus:ring-2 focus:ring-rose-100"
                 />
               </label>
@@ -2259,8 +2192,15 @@ export function ProductGuidePrototype({
           </header>
 
           <div className="mt-5">
-            {activePage === "workbench" ? (
+            {!teamProjects.length ? (
+              <div className="border-y border-slate-200 py-10 text-center text-sm text-slate-600" role="status">
+                {search.trim() || riskOnly ? (
+                  <>没有符合条件的项目。<button type="button" className="ml-2 font-semibold text-rose-700" onClick={() => { setSearch(""); setRiskOnly(false); }}>清除筛选</button></>
+                ) : "暂无项目任务，请核对排期数据。"}
+              </div>
+            ) : activePage === "workbench" ? (
               <WorkbenchPage
+                refreshing={refreshing}
                 projects={teamProjects}
                 guideTasks={visibleGuideTasks}
                 selectedProject={selectedProject}
@@ -2280,10 +2220,10 @@ export function ProductGuidePrototype({
                 setActivePage={setActivePage}
               />
             ) : null}
-            {activePage === "plan" ? <MilestoneBoard mode="plan" months={boardMonths} milestones={boardMilestones} cards={teamProjectCards} onOpenProject={openProject} /> : null}
-            {activePage === "forecast" ? <MilestoneBoard mode="forecast" months={boardMonths} milestones={boardMilestones} cards={teamProjectCards} onOpenProject={openProject} /> : null}
-            {activePage === "week" ? <WeekGuidePage tasks={visibleGuideTasks} projects={teamProjects} onOpenTask={openTask} /> : null}
-            {activePage === "detail" ? <ProjectDetailPage project={selectedProject} setActivePage={setActivePage} onOpenTask={openTask} /> : null}
+            {teamProjects.length > 0 && activePage === "plan" ? <MilestoneBoard mode="plan" months={boardMonths} milestones={boardMilestones} cards={teamProjectCards} onOpenProject={openProject} /> : null}
+            {teamProjects.length > 0 && activePage === "forecast" ? <MilestoneBoard mode="forecast" months={boardMonths} milestones={boardMilestones} cards={teamProjectCards} onOpenProject={openProject} /> : null}
+            {teamProjects.length > 0 && activePage === "week" ? <WeekGuidePage tasks={visibleGuideTasks} projects={teamProjects} onOpenTask={openTask} /> : null}
+            {teamProjects.length > 0 && activePage === "detail" ? <ProjectDetailPage project={selectedProject} setActivePage={setActivePage} onOpenTask={openTask} /> : null}
           </div>
         </main>
       </div>
@@ -2291,6 +2231,7 @@ export function ProductGuidePrototype({
   );
 }
 function WorkbenchPage({
+  refreshing,
   projects,
   guideTasks,
   selectedProject,
@@ -2309,6 +2250,7 @@ function WorkbenchPage({
   onReturnMessageHandled,
   setActivePage,
 }: {
+  refreshing: boolean;
   projects: PrototypeProject[];
   guideTasks: GuideTask[];
   selectedProject: PrototypeProject;
@@ -2330,18 +2272,22 @@ function WorkbenchPage({
   const [selectedApprovalMessageId, setSelectedApprovalMessageId] = useState("");
   const [operationDraft, setOperationDraft] = useState<TaskOperationDraft>(() => defaultTaskOperationDraft("", emptyTask));
   const allVisibleTasks = projects
-    .flatMap((project) => project.tasks.filter((task) => !isDoneStatus(task.status)).map((task) => ({ project, task })))
+    .flatMap((project) => project.tasks.filter(isQueueTask).map((task) => ({ project, task })))
     .sort((a, b) => a.task.no - b.task.no);
   const visibleMessages = returnMessages.filter((message) => !message.projectId || projects.some((project) => project.id === message.projectId));
   const approvalMessages = visibleMessages.filter((message) => message.target === "approval");
   const pendingApprovalMessages = approvalMessages.filter((message) => message.status !== "已处理" && message.status !== "预留");
   const selectedApprovalMessage = approvalMessages.find((message) => message.id === selectedApprovalMessageId) ?? pendingApprovalMessages[0] ?? approvalMessages[0];
   const taskOperations = operationsForTask(selectedTask);
-  const operationConfig = taskOperationConfig[selectedTask.no];
   const modelingStartText =
     selectedTask.no === 7 ? "任务 7 启动时，同时通知建模排期启动第一款建模任务。" : selectedTask.no === 10 ? "任务 10 启动时，同时通知建模排期启动其余款式建模任务。" : "普通任务只写入项目排期任务事实。";
   const [runningOperation, setRunningOperation] = useState("");
-  const [integrationLog, setIntegrationLog] = useState<IntegrationLog | null>(null);
+  const [lastOperation, setLastOperation] = useState<{ key: string; log: IntegrationLog } | null>(null);
+  const taskKey = `${selectedProject.id}:${selectedTask.no}`;
+  const integrationLog = lastOperation?.key === taskKey ? lastOperation.log : null;
+  function setIntegrationLog(log: IntegrationLog) {
+    setLastOperation({ key: taskKey, log });
+  }
   const [styleListOpen, setStyleListOpen] = useState(false);
   const [styleListContext, setStyleListContext] = useState<StyleListContext | null>(null);
   const [styleDraftRows, setStyleDraftRows] = useState<StyleListDraftRow[]>(() => defaultStyleDraftRows(emptyProject));
@@ -2359,7 +2305,7 @@ function WorkbenchPage({
   const [reviewRecordDraft, setReviewRecordDraft] = useState(defaultTaskReviewRecordDraft());
   const [taskReviewRecords, setTaskReviewRecords] = useState<Record<string, TaskReviewRecord[]>>({});
   const canManageOverride = canUseManagerOverride(currentUserRole);
-  const operationDraftKey = `${selectedProject.id}:${selectedTask.id}`;
+  const operationDraftKey = taskKey;
   const activeDraft = operationDraft.taskKey === operationDraftKey ? operationDraft : defaultTaskOperationDraft(operationDraftKey, selectedTask);
   const activeStyleListProject = styleListContext?.project ?? selectedProject;
   const activeStyleListTask = styleListContext?.task ?? selectedTask;
@@ -2574,7 +2520,7 @@ function WorkbenchPage({
           onReturnMessageHandled(styleListContext.returnMessage.id);
         }
         if (log.exchanges.every((exchange) => exchange.ok)) {
-          setActivePage("detail");
+          onOpenProject(activeStyleListProject.id);
         }
       } else {
         setStyleUploadMessage("款式清单提交未成功，已停止后续任务完成动作。请查看接口返回原因。");
@@ -2688,7 +2634,6 @@ function WorkbenchPage({
       <section className="flex flex-wrap items-center justify-between gap-3 rounded-lg border border-slate-200 bg-white p-3">
         <div>
           <h2 className="text-base font-semibold">工作台</h2>
-          <div className="mt-1 text-xs text-slate-500">任务处理和外部模块回传消息分开查看。</div>
         </div>
         <div className="inline-grid grid-cols-3 rounded-lg border border-slate-200 bg-slate-50 p-1">
           <button
@@ -2754,7 +2699,7 @@ function WorkbenchPage({
               本周指引
             </button>
           </div>
-          <div className="mt-3 grid max-h-[520px] gap-2 overflow-auto pr-1">
+          <div className="mt-3 grid max-h-[520px] gap-2 overflow-auto pr-1 max-xl:max-h-48">
             {allVisibleTasks.length === 0 ? (
               <div className="rounded-lg border border-dashed border-slate-200 px-3 py-8 text-center text-sm text-slate-400">
                 当前项目组没有未完成任务
@@ -2790,13 +2735,12 @@ function WorkbenchPage({
               <div>
                 <div className="text-xs font-semibold text-rose-700">{selectedProject.code} / {selectedProject.name}</div>
                 <h2 className="mt-1 text-xl font-semibold">#{selectedTask.no} {selectedTask.name}</h2>
-                <div className="mt-2 text-sm text-slate-500">任务来源：项目排期 ProjectTask；排期预测、风险和延期线由项目排期返回。</div>
               </div>
               <button type="button" onClick={() => onOpenProject(selectedProject.id)} className="h-9 rounded-lg border border-slate-200 bg-white px-3 text-sm font-semibold text-slate-700 hover:bg-slate-50">
                 查看项目明细
               </button>
             </div>
-            <div className="mt-4 grid grid-cols-7 gap-2 max-xl:grid-cols-3 max-md:grid-cols-2">
+            <div className="mt-4 grid grid-cols-4 gap-2 max-md:grid-cols-2">
               <Metric label="里程碑" value={selectedTask.milestone} />
               <Metric label="负责人" value={selectedTask.owner} />
               <Metric label="当前状态" value={selectedTask.status} />
@@ -2817,18 +2761,15 @@ function WorkbenchPage({
             )}
           </section>
 
-          <section className="grid grid-cols-[1fr_0.85fr] gap-3 max-xl:grid-cols-1">
+          <fieldset className="min-w-0" disabled={refreshing || Boolean(runningOperation)} aria-busy={refreshing || Boolean(runningOperation)}>
             <div className="rounded-lg border border-slate-200 bg-white p-4">
               <div className="flex flex-wrap items-center justify-between gap-2">
                 <div>
                   <h3 className="text-base font-semibold">任务操作</h3>
-                  <div className="mt-1 text-xs text-slate-500">
-                    操作配置来源：{taskOperationSourceLabel}
-                    {operationConfig ? ` / #${selectedTask.no} ${operationConfig.taskName}` : " / 暂无专用配置，使用基础动作"}
-                  </div>
                 </div>
               </div>
-              <div className="mt-3 grid grid-cols-[150px_150px_150px_minmax(0,1fr)] gap-2 max-lg:grid-cols-2 max-md:grid-cols-1">
+              <OperationFeedback log={integrationLog} runningOperation={runningOperation} />
+              <div className="mt-3 grid grid-cols-2 gap-2 max-md:grid-cols-1">
                 <label className="grid gap-1 text-xs font-medium text-slate-600">
                   实际开始（开始为空默认今天，补录可选）
                   <input
@@ -2918,7 +2859,7 @@ function WorkbenchPage({
                       )}
                     >
                       <div>{displayLabel}</div>
-                      <div className="mt-1 text-xs font-normal opacity-80">{runningOperation === operation.label ? "正在调用真实接口..." : helper}</div>
+                      <div className="mt-1 text-xs font-normal opacity-80">{runningOperation === operation.label ? "正在提交…" : helper}</div>
                     </button>
                   );
                 })}
@@ -2931,7 +2872,7 @@ function WorkbenchPage({
                   </div>
                   <span className="rounded-full bg-emerald-100 px-2 py-1 text-xs font-semibold text-emerald-800">普通成员可用</span>
                 </div>
-                <div className="mt-3 grid grid-cols-5 gap-2 max-xl:grid-cols-3 max-lg:grid-cols-2 max-md:grid-cols-1">
+                <div className="mt-3 grid grid-cols-3 gap-2 max-lg:grid-cols-2 max-md:grid-cols-1">
                   {(["expected-finish", "block", "unblock", "submit-review", "note"] as const).map((action) => {
                     const disabledReason = quickTaskActionDisabledReason(action, activeDraft, selectedProject, selectedTask);
                     const label = quickTaskActionLabel(action);
@@ -3003,7 +2944,6 @@ function WorkbenchPage({
                   })}
                 </div>
               </div>
-              <OperationFeedback log={integrationLog} runningOperation={runningOperation} />
               <TaskAttachmentList attachments={selectedTaskAttachments} />
               <TaskReviewRecordList records={selectedTaskReviewRecords} />
               <div className="mt-4 grid gap-2 rounded-lg border border-slate-100 bg-slate-50 p-3 text-sm">
@@ -3013,8 +2953,13 @@ function WorkbenchPage({
               </div>
             </div>
 
-          </section>
-          <IntegrationLogPanel log={integrationLog} runningOperation={runningOperation} />
+          </fieldset>
+          {integrationLog && !integrationLog.exchanges.every((exchange) => exchange.path.startsWith("product-guide-local:")) && (
+            <details className="min-w-0 text-sm text-slate-500">
+              <summary className="cursor-pointer py-2">查看提交详情</summary>
+              <IntegrationLogPanel log={integrationLog} runningOperation={runningOperation} />
+            </details>
+          )}
         </div>
       </section>
 
@@ -3085,7 +3030,7 @@ function TaskAttachmentList({ attachments }: { attachments: TaskAttachmentDraft[
 
   return (
     <div className="mt-3 rounded-lg border border-slate-200 bg-white p-3">
-      <div className="text-sm font-semibold">任务附件</div>
+      <div className="text-sm font-semibold">任务附件（关联仅在本页暂存）</div>
       <div className="mt-2 grid gap-2">
         {attachments.map((attachment) => (
           <a
@@ -3144,14 +3089,14 @@ function TaskAttachmentModal({
           <div>
             <div className="text-xs font-semibold text-rose-700">{project.code} / #{task.no} {task.name}</div>
             <h2 className="mt-1 text-xl font-semibold">{operation.label}</h2>
-            <div className="mt-1 text-sm text-slate-500">上传或登记任务附件。本动作只记录产品组工作台附件，不向项目排期发送任务事实事件。</div>
+            <div className="mt-1 text-sm text-amber-800">上传的文件保留在服务器，附件与任务的关联仅在本页暂存，离开工作台或刷新后会丢失。</div>
           </div>
-          <button type="button" onClick={onClose} className="rounded-lg p-2 text-slate-500 hover:bg-slate-100">
+          <button type="button" aria-label="关闭附件窗口" onClick={onClose} className="shrink-0 rounded-lg p-2 text-slate-500 hover:bg-slate-100">
             <X size={18} />
           </button>
         </div>
 
-        <div className="grid gap-4 overflow-auto px-5 py-4">
+        <div className="grid grid-cols-1 gap-4 overflow-auto px-5 py-4">
           <label
             className={clsx(
               "grid min-h-40 cursor-pointer place-items-center rounded-xl border border-dashed px-4 py-8 text-center transition",
@@ -3202,7 +3147,7 @@ function TaskAttachmentModal({
           </div>
 
           <div className="rounded-lg border border-slate-100 bg-slate-50 p-3 text-sm">
-            <InfoPair label="边界" value="上传动作不代表任务开始或完成；开始/完成仍需单独点击任务事实按钮。" strong />
+            <p className="font-semibold">上传后仍需单独登记任务的开始或完成时间。</p>
           </div>
         </div>
       </div>
@@ -3214,18 +3159,18 @@ function TaskReviewRecordList({ records }: { records: TaskReviewRecord[] }) {
   if (records.length === 0) {
     return (
       <div className="mt-3 rounded-lg border border-dashed border-slate-200 bg-white px-3 py-3 text-sm text-slate-400">
-        当前任务尚未记录审核 / 送审事实。
+        当前任务没有本页暂存的审核草稿。
       </div>
     );
   }
 
   return (
     <div className="mt-3 rounded-lg border border-slate-200 bg-white p-3">
-      <div className="text-sm font-semibold">审核 / 送审记录</div>
+      <div className="text-sm font-semibold">审核 / 送审草稿（仅本页暂存，未提交）</div>
       <div className="mt-2 grid gap-2">
         {records.map((record) => (
           <div key={record.id} className="grid grid-cols-[112px_1fr_110px_110px] items-center gap-2 rounded-lg border border-slate-100 px-3 py-2 text-sm max-lg:grid-cols-2 max-md:grid-cols-1">
-            <span className="rounded-full bg-amber-100 px-2 py-1 text-center text-xs font-semibold text-amber-900">{record.result}</span>
+            <span className="rounded-full bg-amber-100 px-2 py-1 text-center text-xs font-semibold text-amber-900">草稿 · {record.result}</span>
             <div className="min-w-0">
               <div className="truncate font-semibold text-slate-800">{record.operationLabel} / {record.reviewTarget}</div>
               <div className="truncate text-xs text-slate-500">{record.feedbackContent || "未填写反馈内容"} / 附件 {record.attachmentUrls.length} 条</div>
@@ -3269,14 +3214,14 @@ function TaskReviewRecordModal({
           <div>
             <div className="text-xs font-semibold text-amber-700">{project.code} / #{task.no} {task.name}</div>
             <h2 className="mt-1 text-xl font-semibold">{operation.label}</h2>
-            <div className="mt-1 text-sm text-slate-500">记录审核 / 送审事实。本动作不进入建模审批中心，也不向项目排期发送任务事实事件。</div>
+            <div className="mt-1 text-sm text-amber-800">此处仅暂存草稿，离开工作台或刷新后会丢失。正式送审请使用任务操作中的“送审”。</div>
           </div>
-          <button type="button" onClick={onClose} className="rounded-lg p-2 text-slate-500 hover:bg-slate-100">
+          <button type="button" aria-label="关闭审核窗口" onClick={onClose} className="shrink-0 rounded-lg p-2 text-slate-500 hover:bg-slate-100">
             <X size={18} />
           </button>
         </div>
 
-        <div className="grid gap-4 overflow-auto px-5 py-4">
+        <div className="grid grid-cols-1 gap-4 overflow-auto px-5 py-4">
           <div className="grid grid-cols-2 gap-3 max-md:grid-cols-1">
             <label className="grid gap-1 text-xs font-medium text-slate-600">
               审核 / 送审对象
@@ -3347,7 +3292,7 @@ function TaskReviewRecordModal({
               disabled={disabled}
               className="h-9 rounded-lg border border-amber-200 bg-amber-50 px-4 text-sm font-semibold text-amber-900 hover:bg-amber-100 disabled:cursor-not-allowed disabled:opacity-60"
             >
-              保存记录
+              暂存草稿
             </button>
           </div>
         </div>
@@ -3630,18 +3575,22 @@ function StyleListModal({
 function OperationFeedback({ log, runningOperation }: { log: IntegrationLog | null; runningOperation: string }) {
   if (!runningOperation && !log) return null;
 
-  const ok = log ? log.exchanges.every((exchange) => exchange.ok) : false;
+  const ok = log?.exchanges.every((exchange) => exchange.ok);
+  const hasSaved = log?.exchanges.some((exchange) => exchange.ok);
+  const draft = log?.exchanges.some((exchange) => exchange.path.startsWith("product-guide-local:"));
+  const failedRun = log?.exchanges.some(({ response }) => isRecord(response.recalculation) && response.recalculation.status === "failed");
 
   return (
     <div
       className={clsx(
         "mt-3 rounded-lg border px-3 py-2 text-sm",
-        runningOperation ? "border-blue-200 bg-blue-50 text-blue-950" : ok ? "border-emerald-200 bg-emerald-50 text-emerald-950" : "border-rose-200 bg-rose-50 text-rose-950",
+        runningOperation ? "border-blue-200 bg-blue-50 text-blue-950" : draft || failedRun || (!ok && hasSaved) ? "border-amber-200 bg-amber-50 text-amber-950" : ok ? "border-emerald-200 bg-emerald-50 text-emerald-950" : "border-rose-200 bg-rose-50 text-rose-950",
       )}
+      role="status"
     >
-      <div className="font-semibold">{runningOperation ? `正在通知外部模块：${runningOperation}` : ok ? "已通知外部模块" : "通知外部模块失败"}</div>
+      <div className="font-semibold">{runningOperation ? `正在提交：${runningOperation}` : draft ? "仅本页暂存" : failedRun ? "已保存，排期重算失败" : ok ? "提交成功" : hasSaved ? "部分提交成功" : "提交失败"}</div>
       <div className="mt-1 text-xs leading-relaxed opacity-85">
-        {runningOperation ? "正在发送标准任务事实事件，请稍候。" : log ? summarizeIntegrationLog(log) : ""}
+        {!runningOperation && log ? summarizeIntegrationLog(log) : ""}
       </div>
     </div>
   );
@@ -3652,7 +3601,7 @@ function IntegrationLogPanel({ log, runningOperation }: { log: IntegrationLog | 
     <section className="rounded-lg border border-slate-200 bg-white p-4">
       <div className="flex flex-wrap items-center justify-between gap-2">
         <div>
-          <h3 className="text-base font-semibold">真实接口结果</h3>
+          <h3 className="text-base font-semibold">提交记录</h3>
           <div className="mt-1 text-xs text-slate-500">点击任务操作后，这里显示产品组实际发给项目排期 / 建模排期的请求和返回。</div>
         </div>
         <div className={clsx("rounded-full px-2.5 py-1 text-xs font-semibold", runningOperation ? "bg-blue-100 text-blue-800" : log ? (log.exchanges.every((exchange) => exchange.ok) ? "bg-emerald-100 text-emerald-800" : "bg-rose-100 text-rose-700") : "bg-slate-100 text-slate-600")}>
@@ -3730,6 +3679,7 @@ function MessageReminderPage({
 
       <section className="rounded-lg border border-slate-200 bg-white p-4">
         <h3 className="text-base font-semibold">回传通知</h3>
+        {!actionableMessages.length && <p className="mt-3 text-sm text-slate-500">当前筛选下暂无通知。</p>}
         <div className="mt-3 grid gap-2">
           {actionableMessages.map((message) => (
             <MessageRow key={message.id} message={message} onOpenProject={onOpenProject} onOpenTask={onOpenTask} onOpenStyleList={onOpenStyleList} onOpenApproval={onOpenApproval} />
@@ -3737,14 +3687,14 @@ function MessageReminderPage({
         </div>
       </section>
 
-      <section className="rounded-lg border border-dashed border-slate-300 bg-white p-4">
+      {reservedMessages.length > 0 && <section className="rounded-lg border border-dashed border-slate-300 bg-white p-4">
         <h3 className="text-base font-semibold">后续模块预留</h3>
         <div className="mt-3 grid gap-2">
           {reservedMessages.map((message) => (
             <MessageRow key={message.id} message={message} onOpenProject={onOpenProject} onOpenTask={onOpenTask} onOpenStyleList={onOpenStyleList} onOpenApproval={onOpenApproval} />
           ))}
         </div>
-      </section>
+      </section>}
     </div>
   );
 }

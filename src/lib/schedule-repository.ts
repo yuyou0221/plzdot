@@ -223,7 +223,8 @@ export async function getScheduleWorkbenchData(options: ScheduleWorkbenchOptions
     }
 
     return {
-      sourceLabel: latestRun.runName ? `${latestRun.runType ?? "排期测算"}：${latestRun.runName}` : "数据库",
+      scheduleRunId: latestRun.id,
+      sourceLabel: `${latestRun.runType} · ${latestRun.calculatedAt.toLocaleString("zh-CN", { timeZone: "Asia/Shanghai", hour12: false })}`,
       months,
       initialMonth: initialMonth ?? "",
       milestones,
@@ -348,6 +349,7 @@ function buildCalendarProjects(
       return {
         id: `calendar:${project.id}`,
         projectId: project.id,
+        projectCode: project.projectCode ?? undefined,
         name: project.projectName,
         licensorName: project.licensorName ?? undefined,
         ipName: project.ipName ?? undefined,

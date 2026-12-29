@@ -138,6 +138,26 @@
       }
     },
     {
+      "id": "disabled-status-label",
+      "task": {
+        "statusLabel": "停用",
+        "calculatedFinishDate": "2026-07-10"
+      },
+      "expect": {
+        "bucket": "none"
+      }
+    },
+    {
+      "id": "completed-late-status-label",
+      "task": {
+        "statusLabel": "延期完成",
+        "calculatedFinishDate": "2026-07-10"
+      },
+      "expect": {
+        "bucket": "none"
+      }
+    },
+    {
       "id": "next-monday-not-this-week",
       "task": {
         "calculatedFinishDate": "2026-07-13"

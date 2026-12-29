@@ -34,6 +34,7 @@ export type ProjectCard = {
 };
 
 export type CalendarProject = {
+  projectCode?: string;
   id: string;
   projectId: string;
   name: string;
@@ -126,6 +127,7 @@ export type ProjectDetail = {
 };
 
 export type ScheduleWorkbenchData = {
+  scheduleRunId?: string;
   sourceLabel: string;
   months: string[];
   initialMonth?: string;

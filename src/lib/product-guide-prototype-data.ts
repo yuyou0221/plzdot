@@ -3,6 +3,8 @@ import "server-only";
 import { prisma } from "@/lib/db/prisma";
 import type { ProductGuideStyleSummary } from "@/lib/product-guide-types";
 import { getScheduleWorkbenchData } from "@/lib/schedule-repository";
+import { isKnownMilestone, milestoneByTaskNo } from "@/lib/schedule-domain/milestones";
+import { officialScheduleRunWhere } from "@/lib/schedule-engine/official-runs";
 import { excludeScheduleSimulationProjectsWhere } from "@/lib/schedule-simulation";
 import type { ProjectCard, ProjectDetail, RiskLevel, ScheduleTaskRow, ScheduleWorkbenchData } from "@/lib/sample-schedule";
 
@@ -86,21 +88,66 @@ export type ProductGuidePrototypeData = ScheduleWorkbenchData & {
   productGuideStyleSummaries: ProductGuideStyleSummary[];
 };
 
-const milestoneOptions: ProjectCard["milestone"][] = [
-  "原画里程碑",
-  "建模里程碑",
-  "红蜡里程碑",
-  "平面里程碑",
-  "产前里程碑",
-  "大货里程碑",
-];
+// Only send fields used by the five product views, including on refresh after recalculation.
+function guideTask(row: ScheduleTaskRow) {
+  return {
+    id: row.id,
+    projectTaskId: row.projectTaskId,
+    projectId: row.projectId,
+    projectCode: row.projectCode,
+    projectName: row.projectName,
+    projectStage: row.projectStage,
+    plannedLaunchDate: row.plannedLaunchDate,
+    forecastLaunchDate: row.forecastLaunchDate,
+    taskNo: row.taskNo,
+    taskName: row.taskName,
+    milestoneType: normalizeMilestone(row.milestoneType, row.taskNo),
+    taskStatus: row.taskStatus,
+    shouldStartLabel: row.shouldStartLabel,
+    missingActualPredecessorIds: row.missingActualPredecessorIds,
+    actualStartDate: row.actualStartDate,
+    actualFinishDate: row.actualFinishDate,
+    expectedFinishDate: row.expectedFinishDate,
+    inferredCompletedLabel: row.inferredCompletedLabel,
+    inferredCompletionDate: row.inferredCompletionDate,
+    plannedStartDate: row.plannedStartDate,
+    plannedFinishDate: row.plannedFinishDate,
+    progressForecastStartDate: row.progressForecastStartDate,
+    progressForecastFinishDate: row.progressForecastFinishDate,
+    calculatedStartDate: row.calculatedStartDate,
+    calculatedFinishDate: row.calculatedFinishDate,
+    currentDdlDate: row.currentDdlDate,
+    originalLatestStartDate: row.originalLatestStartDate,
+    originalLatestFinishDate: row.originalLatestFinishDate,
+    latestStartDate: row.latestStartDate,
+    latestFinishDate: row.latestFinishDate,
+    impactStatus: row.impactStatus,
+    riskLevel: row.riskLevel,
+    riskText: row.riskText,
+  };
+}
 
-export async function getProductGuidePrototypeData(): Promise<ProductGuidePrototypeData> {
+export type ProductGuidePageData = Awaited<ReturnType<typeof getProductGuidePrototypeData>>;
+
+export async function getProductGuidePrototypeData() {
   const scheduleData = await getScheduleWorkbenchData({ includeTaskRows: true, includeProjectDetails: true });
   const baseData = await withProjectTaskFallbackRows(scheduleData);
   const enrichedData = await withProjectMasterRows(baseData);
 
-  return withModelingRows(enrichedData);
+  const data = await withModelingRows(enrichedData);
+  return {
+    scheduleRunId: data.scheduleRunId,
+    sourceLabel: data.sourceLabel,
+    months: data.months,
+    milestones: data.milestones,
+    projectDetails: data.projectDetails,
+    productGuideProjectMasters: data.productGuideProjectMasters,
+    productGuideStyleSummaries: data.productGuideStyleSummaries,
+    projectCards: data.projectCards.map(({ id, projectId, name, month, plannedMonth, forecastMonth, milestone, riskLevel }) => ({
+      id, projectId, name, month, plannedMonth, forecastMonth, milestone, riskLevel,
+    })),
+    scheduleTasks: data.scheduleTasks.map(guideTask),
+  };
 }
 
 async function withProjectTaskFallbackRows(scheduleData: ScheduleWorkbenchData): Promise<ScheduleWorkbenchData> {
@@ -220,7 +267,7 @@ async function buildLatestFormalScheduleData(
   seedData: ScheduleWorkbenchData,
 ): Promise<ScheduleWorkbenchData | null> {
   const latestRun = await prisma.scheduleRun.findFirst({
-    where: { runStatus: "成功", runType: "正式测算" },
+    where: officialScheduleRunWhere(),
     orderBy: { calculatedAt: "desc" },
   });
 
@@ -1006,16 +1053,7 @@ function monthLabelPoint(value: string) {
 }
 
 function normalizeMilestone(value: string, taskNo: number): ProjectCard["milestone"] {
-  if (milestoneOptions.includes(value as ProjectCard["milestone"])) {
-    return value as ProjectCard["milestone"];
-  }
-
-  if (taskNo <= 6) return "原画里程碑";
-  if (taskNo <= 13) return "建模里程碑";
-  if (taskNo <= 18) return "红蜡里程碑";
-  if (taskNo <= 22) return "平面里程碑";
-  if (taskNo <= 26) return "产前里程碑";
-  return "大货里程碑";
+  return isKnownMilestone(value) ? value : milestoneByTaskNo(taskNo);
 }
 
 function isDoneText(value?: string | null) {

@@ -13,7 +13,6 @@ import {
   Clock3,
   Database,
   Download,
-  FilePenLine,
   Gauge,
   ListFilter,
   Plus,
@@ -21,12 +20,14 @@ import {
   Search,
   Table2,
   Trash2,
+  Upload,
 } from "lucide-react";
 import clsx from "clsx";
 import { AccountPanel } from "@/components/auth/account-panel";
 import { AppSideNav } from "@/components/layout/app-side-nav";
 import { ScheduleProjectImportPanel } from "@/components/schedule/schedule-project-import-panel";
-import type { AuthUser } from "@/lib/auth/permissions";
+import { canEditOperations, type AuthUser } from "@/lib/auth/permissions";
+import { shanghaiToday } from "@/lib/schedule-domain/business-date";
 import {
   type CalendarProject,
   type Metric,
@@ -39,11 +40,12 @@ import {
 } from "@/lib/sample-schedule";
 
 type MainView = "planning" | "forecast";
-type PlanningView = "milestone-plan" | "calendar" | "table" | "task-detail" | "project-entry";
+type PlanningView = "milestone-plan" | "calendar" | "table" | "task-detail";
 type ViewMode = "plan" | "forecast";
 type TaskRowsLoadState = "idle" | "loading" | "loaded" | "error";
 type MonthPoint = { year: number; month: number };
 type CalendarMoveDraft = {
+  reason: string;
   projectId: string;
   projectName: string;
   fromMonth: string;
@@ -103,11 +105,14 @@ const planningViewLabel: Record<PlanningView, string> = {
   calendar: "上线日历",
   table: "表格视图",
   "task-detail": "任务明细",
-  "project-entry": "项目录入视图",
 };
 
-export function ScheduleWorkbench({ currentUser, data }: { currentUser: AuthUser; data: ScheduleWorkbenchData }) {
+export function ScheduleWorkbench({ currentUser, data, initialImportOpen = false }: { currentUser: AuthUser; data: ScheduleWorkbenchData; initialImportOpen?: boolean }) {
   const router = useRouter();
+  const canEdit = canEditOperations(currentUser);
+  const [showImport, setShowImport] = useState(initialImportOpen);
+  const [showAccount, setShowAccount] = useState(false);
+  const [loadedRunId, setLoadedRunId] = useState(data.scheduleRunId);
   const [search, setSearch] = useState("");
   const [milestone, setMilestone] = useState<Milestone | "全部里程碑">("全部里程碑");
   const [riskOnly, setRiskOnly] = useState(false);
@@ -115,6 +120,7 @@ export function ScheduleWorkbench({ currentUser, data }: { currentUser: AuthUser
   const [planningView, setPlanningView] = useState<PlanningView>("milestone-plan");
   const [selectedCalendarCycleStart, setSelectedCalendarCycleStart] = useState(data.calendarMonths[0] ?? "");
   const [calendarDateOverrides, setCalendarDateOverrides] = useState<Record<string, string>>({});
+  const [calendarReasons, setCalendarReasons] = useState<Record<string, string>>({});
   const [selectedProjectId, setSelectedProjectId] = useState<string>(data.projectCards[0]?.projectId ?? "");
   const [selectedMilestoneCardId, setSelectedMilestoneCardId] = useState<string>("");
   const [scheduleTasks, setScheduleTasks] = useState<ScheduleTaskRow[]>(data.scheduleTasks);
@@ -125,16 +131,32 @@ export function ScheduleWorkbench({ currentUser, data }: { currentUser: AuthUser
   const [operationMessage, setOperationMessage] = useState<string | null>(null);
   const [operationTone, setOperationTone] = useState<"info" | "warning">("info");
   const [isSavingCalendarDrafts, setIsSavingCalendarDrafts] = useState(false);
+  const [analyzing, setAnalyzing] = useState(false);
   const [isExportingWorkbook, setIsExportingWorkbook] = useState(false);
+
+  // Lazy detail and task requests belong to one official run, not the lifetime of this tab.
+  if (loadedRunId !== data.scheduleRunId) {
+    setLoadedRunId(data.scheduleRunId);
+    setProjectDetails(data.projectDetails);
+    setScheduleTasks(data.scheduleTasks);
+    setTaskRowsLoadState(data.scheduleTasks.length ? "loaded" : planningView === "task-detail" ? "loading" : "idle");
+  }
+
+  const matchingProjects = useMemo(() => {
+    const query = search.trim().toLowerCase();
+    return new Set(data.calendarProjects.filter((project) =>
+      [project.name, project.projectCode, project.ipName].some((field) => field?.toLowerCase().includes(query)),
+    ).map((project) => project.projectId));
+  }, [data.calendarProjects, search]);
 
   const visibleCards = useMemo(() => {
     return data.projectCards.filter((card) => {
-      const matchSearch = !search.trim() || card.name.includes(search.trim());
+      const matchSearch = !search.trim() || matchingProjects.has(card.projectId) || card.name.toLowerCase().includes(search.trim().toLowerCase());
       const matchMilestone = milestone === "全部里程碑" || card.milestone === milestone;
       const matchRisk = !riskOnly || card.riskLevel === "risk" || card.riskLevel === "delay";
       return matchSearch && matchMilestone && matchRisk;
     });
-  }, [data.projectCards, milestone, riskOnly, search]);
+  }, [data.projectCards, milestone, riskOnly, search, matchingProjects]);
 
   const calendarProjects = useMemo(() => {
     return data.calendarProjects.map((project) => {
@@ -156,21 +178,21 @@ export function ScheduleWorkbench({ currentUser, data }: { currentUser: AuthUser
 
   const visibleCalendarProjects = useMemo(() => {
     return calendarProjects.filter((project) => {
-      const matchSearch = !search.trim() || project.name.includes(search.trim());
+      const matchSearch = matchingProjects.has(project.projectId);
       const matchRisk = !riskOnly || project.riskLevel === "risk" || project.riskLevel === "delay";
       return matchSearch && matchRisk;
     });
-  }, [calendarProjects, riskOnly, search]);
+  }, [calendarProjects, riskOnly, matchingProjects]);
 
   const visibleScheduleTaskRows = useMemo(() => {
     return scheduleTasks.filter((task) => {
       const keyword = search.trim();
-      const matchSearch = !keyword || task.projectName.includes(keyword) || task.taskName.includes(keyword);
+      const matchSearch = !keyword || matchingProjects.has(task.projectId) || task.projectName.includes(keyword) || task.taskName.includes(keyword);
       const matchRisk = !riskOnly || task.riskLevel === "risk" || task.riskLevel === "delay";
 
       return matchSearch && matchRisk;
     });
-  }, [riskOnly, scheduleTasks, search]);
+  }, [riskOnly, scheduleTasks, search, matchingProjects]);
 
   const calendarDrafts = useMemo(() => {
     return Object.entries(calendarDateOverrides)
@@ -184,6 +206,7 @@ export function ScheduleWorkbench({ currentUser, data }: { currentUser: AuthUser
         return {
           projectId,
           projectName: project.name,
+          reason: calendarReasons[projectId] ?? "",
           fromMonth: project.month,
           toMonth: monthLabelFromDateString(toDate) ?? project.month,
           fromDate: project.plannedLaunchDate,
@@ -192,7 +215,7 @@ export function ScheduleWorkbench({ currentUser, data }: { currentUser: AuthUser
         };
       })
       .filter((item): item is CalendarMoveDraft => item !== null);
-  }, [calendarDateOverrides, data.calendarProjects]);
+  }, [calendarDateOverrides, calendarReasons, data.calendarProjects]);
   const movedCalendarProjectIds = useMemo(() => new Set(calendarDrafts.map((draft) => draft.projectId)), [calendarDrafts]);
   const isTaskDetailView = mainView === "planning" && planningView === "task-detail";
   const isPlanningCalendarLikeView = mainView === "planning" && planningView !== "milestone-plan";
@@ -202,12 +225,15 @@ export function ScheduleWorkbench({ currentUser, data }: { currentUser: AuthUser
       return Array.from(new Set(visibleScheduleTaskRows.map((task) => task.projectId)));
     }
 
-    return isPlanningCalendarLikeView
-      ? visibleCalendarProjects.map((project) => project.projectId)
-      : visibleCards.map((card) => card.projectId);
-  }, [isPlanningCalendarLikeView, isTaskDetailView, visibleCalendarProjects, visibleCards, visibleScheduleTaskRows]);
+    if (isPlanningCalendarLikeView) {
+      return visibleCalendarProjects
+        .filter((project) => planningView !== "calendar" || selectedCalendarMonths.includes(project.month))
+        .map((project) => project.projectId);
+    }
+    return visibleCards.map((card) => card.projectId);
+  }, [isPlanningCalendarLikeView, isTaskDetailView, planningView, selectedCalendarMonths, visibleCalendarProjects, visibleCards, visibleScheduleTaskRows]);
   const activeProjectId =
-    visibleProjectIds.length > 0 && !visibleProjectIds.includes(selectedProjectId) ? visibleProjectIds[0] : selectedProjectId;
+    visibleProjectIds.includes(selectedProjectId) ? selectedProjectId : visibleProjectIds[0] ?? "";
   const selectedProject = projectDetails[activeProjectId] ?? fallbackDetail(activeProjectId, data.projectCards);
   const selectedMilestoneCard =
     isMilestoneBoardView && selectedMilestoneCardId
@@ -266,7 +292,7 @@ export function ScheduleWorkbench({ currentUser, data }: { currentUser: AuthUser
     return () => {
       isCancelled = true;
     };
-  }, [mainView, planningView, taskRowsLoadState]);
+  }, [mainView, planningView, taskRowsLoadState, loadedRunId]);
 
   useEffect(() => {
     if (!activeProjectId || projectDetails[activeProjectId]) {
@@ -302,10 +328,10 @@ export function ScheduleWorkbench({ currentUser, data }: { currentUser: AuthUser
     return () => {
       isCancelled = true;
     };
-  }, [activeProjectId, projectDetails]);
+  }, [activeProjectId, projectDetails, loadedRunId]);
 
   const dateRangeLabel =
-    isPlanningCalendarLikeView && selectedCalendarMonths.length > 0
+    mainView === "planning" && planningView === "calendar" && selectedCalendarMonths.length > 0
       ? `${selectedCalendarMonths[0]} - ${selectedCalendarMonths[selectedCalendarMonths.length - 1]}`
       : data.months.length > 0
         ? `${data.months[0]} - ${data.months[data.months.length - 1]}`
@@ -314,7 +340,7 @@ export function ScheduleWorkbench({ currentUser, data }: { currentUser: AuthUser
   const visibleProjectCount = isTaskDetailView
     ? visibleScheduleTaskRows.length
     : isPlanningCalendarLikeView
-      ? visibleCalendarProjects.length
+      ? visibleProjectIds.length
       : visibleCards.length;
   const filterSummary = riskOnly ? "只看延期风险与必然延期" : "显示全部状态";
   const currentViewLabel = mainView === "forecast" ? "压力预测" : planningViewLabel[planningView];
@@ -322,15 +348,14 @@ export function ScheduleWorkbench({ currentUser, data }: { currentUser: AuthUser
   return (
     <div className="min-h-screen bg-[#f3f6f8] text-slate-950">
       <div className="grid min-h-screen grid-cols-[240px_minmax(0,1fr)] max-xl:grid-cols-1">
-        <aside className="border-r border-slate-200 bg-white px-4 py-5 max-xl:border-b max-xl:border-r-0">
-          <div className="border-b border-slate-200 pb-5">
+        <aside className="min-w-0 border-r border-slate-200 bg-white px-4 py-5 max-xl:border-b max-xl:border-r-0 max-xl:py-2">
+          <div className="border-slate-200 max-xl:flex max-xl:items-center max-xl:justify-between xl:border-b xl:pb-5">
             <div className="text-lg font-semibold">项目经营管理中台</div>
-            <div className="mt-2 text-sm leading-6 text-slate-500">
-              P0 工程版 · 当前数据源：{data.sourceLabel}
-            </div>
+            <button className="max-w-[45%] truncate text-sm text-slate-600 xl:hidden" aria-expanded={showAccount} onClick={() => setShowAccount(!showAccount)}>{currentUser.name} · 账号</button>
+            <div className="mt-2 text-sm leading-6 text-slate-500 max-xl:hidden">{data.sourceLabel}</div>
           </div>
           <AppSideNav currentPath="/" currentUser={currentUser} />
-          <AccountPanel currentUser={currentUser} />
+          <div className={showAccount ? "" : "max-xl:hidden"}><AccountPanel currentUser={currentUser} /></div>
         </aside>
 
         <main className="min-w-0 px-6 py-5 max-md:px-4">
@@ -352,18 +377,19 @@ export function ScheduleWorkbench({ currentUser, data }: { currentUser: AuthUser
                 <span className="text-slate-300">/</span>
                 <span>{filterSummary}</span>
                 <span className="text-slate-300">/</span>
-                <span>当前筛选 {visibleProjectCount} 条</span>
+                <span>{isMilestoneBoardView ? `${new Set(visibleProjectIds).size} 个项目 · ${visibleProjectCount} 张里程碑卡` : `当前筛选 ${visibleProjectCount} 条`}</span>
               </div>
             </div>
-            <div className="flex flex-wrap gap-2">
-              <ActionButton icon={<Database size={16} />} label="重新测算" onClick={handleAnalyze} />
+            {canEdit && <div className="flex flex-wrap gap-2">
+              <ActionButton icon={<Database size={16} />} label={analyzing ? "测算中" : "重新测算"} onClick={handleAnalyze} disabled={analyzing || isSavingCalendarDrafts} />
+              <ActionButton icon={<Upload size={16} />} label={showImport ? "收起导入" : "导入 Excel"} onClick={() => setShowImport(!showImport)} />
               <ActionButton
                 icon={<Download size={16} />}
                 label={isExportingWorkbook ? "导出中" : "导出 Excel"}
                 onClick={handleExportWorkbook}
                 disabled={isExportingWorkbook}
               />
-            </div>
+            </div>}
           </header>
 
           {operationMessage ? (
@@ -379,9 +405,13 @@ export function ScheduleWorkbench({ currentUser, data }: { currentUser: AuthUser
             </div>
           ) : null}
 
-          <ScheduleProjectImportPanel currentUser={currentUser} />
+          {canEdit && (
+            <div hidden={!showImport}>
+              <ScheduleProjectImportPanel currentUser={currentUser} />
+            </div>
+          )}
 
-          <section className="mt-5 grid grid-cols-4 gap-3 max-lg:grid-cols-2 max-sm:grid-cols-1">
+          <section className="mt-4 grid grid-cols-4 gap-3 max-lg:grid-cols-2 max-sm:gap-2">
             {data.metrics.map((metric, index) => (
               <MetricCard key={metric.label} metric={metric} index={index} />
             ))}
@@ -430,7 +460,7 @@ export function ScheduleWorkbench({ currentUser, data }: { currentUser: AuthUser
                       <PlanningViewButton
                         active={planningView === "table"}
                         icon={<Table2 size={15} />}
-                        label="表格视图"
+                        label={canEdit ? "表格录入" : "表格视图"}
                         onClick={() => setPlanningView("table")}
                       />
                       <PlanningViewButton
@@ -444,12 +474,6 @@ export function ScheduleWorkbench({ currentUser, data }: { currentUser: AuthUser
                           setPlanningView("task-detail");
                         }}
                       />
-                      <PlanningViewButton
-                        active={planningView === "project-entry"}
-                        icon={<FilePenLine size={15} />}
-                        label="项目录入视图"
-                        onClick={() => setPlanningView("project-entry")}
-                      />
                     </div>
                   </div>
                 ) : null}
@@ -459,7 +483,8 @@ export function ScheduleWorkbench({ currentUser, data }: { currentUser: AuthUser
                     value={search}
                     onChange={(event) => setSearch(event.target.value)}
                     className="w-full min-w-0 bg-transparent text-slate-900 outline-none placeholder:text-slate-400"
-                    placeholder="搜索项目名称"
+                    type="search"
+                    placeholder={isTaskDetailView ? "名称、编号、IP 或任务" : "搜索项目名称、编号或 IP"}
                   />
                 </label>
                 {isMilestoneBoardView ? (
@@ -498,7 +523,13 @@ export function ScheduleWorkbench({ currentUser, data }: { currentUser: AuthUser
             </div>
           </section>
 
-          <div className="mt-4 grid grid-cols-[minmax(0,1fr)_360px] gap-4 max-xl:grid-cols-1">
+          {visibleProjectCount === 0 && (isMilestoneBoardView || (isTaskDetailView && taskRowsLoadState === "loaded")) ? (
+            <div className="mt-4 border-y border-slate-200 py-12 text-center text-sm text-slate-600" role="status">
+              {search.trim() || riskOnly || (isMilestoneBoardView && milestone !== "全部里程碑") ? (
+                <>没有符合条件的结果。<button type="button" className="ml-2 font-semibold text-rose-700" onClick={() => { setSearch(""); setRiskOnly(false); setMilestone("全部里程碑"); }}>清除筛选</button></>
+              ) : "暂无排期数据"}
+            </div>
+          ) : <div className="mt-4 grid grid-cols-[minmax(0,1fr)_360px] gap-4 max-xl:grid-cols-1">
             {mainView === "forecast" ? (
               <ScheduleBoard
                 months={data.months}
@@ -528,8 +559,9 @@ export function ScheduleWorkbench({ currentUser, data }: { currentUser: AuthUser
                 onCycleChange={setSelectedCalendarCycleStart}
                 selectedProjectId={activeProjectId}
                 onSelect={selectProject}
-                onMoveProject={handleCalendarMove}
-                onPlanDateChange={handleCalendarPlanDateChange}
+                onMoveProject={canEdit && !isSavingCalendarDrafts ? handleCalendarMove : undefined}
+                onPlanDateChange={canEdit && !isSavingCalendarDrafts ? handleCalendarPlanDateChange : undefined}
+                onReasonChange={(id, reason) => setCalendarReasons((prev) => ({ ...prev, [id]: reason }))}
                 movedProjectIds={movedCalendarProjectIds}
                 drafts={calendarDrafts}
                 onClearDrafts={clearCalendarDrafts}
@@ -538,13 +570,15 @@ export function ScheduleWorkbench({ currentUser, data }: { currentUser: AuthUser
               />
             ) : planningView === "table" ? (
               <PlanningTableView
+                canEdit={canEdit && calendarDrafts.length === 0}
+                hasCalendarDrafts={calendarDrafts.length > 0}
                 projects={visibleCalendarProjects}
                 selectedProjectId={activeProjectId}
                 onSelect={selectProject}
                 onNotify={notifyOperation}
                 onSaved={handlePlanningTableSaved}
               />
-            ) : planningView === "task-detail" ? (
+            ) : (
               <TaskDetailView
                 tasks={visibleScheduleTaskRows}
                 loadState={taskRowsLoadState}
@@ -552,19 +586,13 @@ export function ScheduleWorkbench({ currentUser, data }: { currentUser: AuthUser
                 onSelect={selectProject}
                 onNotify={notifyOperation}
               />
-            ) : (
-              <ProjectEntryView project={selectedProject} onNotify={notifyPlaceholder} />
             )}
-            <ProjectDetailPanel project={selectedProject} selectedCard={selectedMilestoneCard} />
-          </div>
+            {activeProjectId && <ProjectDetailPanel project={selectedProject} selectedCard={selectedMilestoneCard} />}
+          </div>}
         </main>
       </div>
     </div>
   );
-
-  function notifyPlaceholder(message: string) {
-    notifyOperation(message);
-  }
 
   function notifyOperation(message: string, tone: "info" | "warning" = "info") {
     setOperationTone(tone);
@@ -577,7 +605,6 @@ export function ScheduleWorkbench({ currentUser, data }: { currentUser: AuthUser
 
     const analyzeResult = await requestScheduleAnalyze();
 
-    setCalendarDateOverrides({});
     setOperationTone(analyzeResult.ok ? "info" : "warning");
     setOperationMessage(
       analyzeResult.ok ? `${message} 重新测算已完成。` : `${message} 但重新测算未完成：${analyzeResult.message}`,
@@ -597,6 +624,7 @@ export function ScheduleWorkbench({ currentUser, data }: { currentUser: AuthUser
       return;
     }
 
+    setCalendarReasons((prev) => ({ ...prev, [projectId]: "" }));
     setCalendarDateOverrides((value) => {
       const nextValue = { ...value };
 
@@ -624,6 +652,7 @@ export function ScheduleWorkbench({ currentUser, data }: { currentUser: AuthUser
       return;
     }
 
+    setCalendarReasons((prev) => ({ ...prev, [projectId]: "" }));
     setCalendarDateOverrides((value) => {
       const nextValue = { ...value };
 
@@ -647,6 +676,7 @@ export function ScheduleWorkbench({ currentUser, data }: { currentUser: AuthUser
 
   function clearCalendarDrafts() {
     setCalendarDateOverrides({});
+    setCalendarReasons({});
     setOperationTone("info");
     setOperationMessage("已清空上线日历的规划草稿。");
   }
@@ -656,6 +686,11 @@ export function ScheduleWorkbench({ currentUser, data }: { currentUser: AuthUser
       return;
     }
 
+    const missing = calendarDrafts.find((draft) => draft.toDate > draft.fromDate && !draft.reason.trim());
+    if (missing) {
+      notifyOperation(`请填写「${missing.projectName}」的延期原因。`, "warning");
+      return;
+    }
     setIsSavingCalendarDrafts(true);
     setOperationTone("info");
     const delayedCount = calendarDrafts.filter((draft) => compareDateStrings(draft.toDate, draft.fromDate) > 0).length;
@@ -674,7 +709,7 @@ export function ScheduleWorkbench({ currentUser, data }: { currentUser: AuthUser
             projectId: draft.projectId,
             toMonth: draft.toMonth,
             toDate: draft.toDate,
-            reason: `${draft.projectName} 计划上线从 ${draft.fromDate} 调整到 ${draft.toDate}`,
+            reason: draft.toDate > draft.fromDate ? draft.reason.trim() : undefined,
           })),
         }),
       });
@@ -687,6 +722,7 @@ export function ScheduleWorkbench({ currentUser, data }: { currentUser: AuthUser
       }
 
       setCalendarDateOverrides({});
+      setCalendarReasons({});
       setOperationTone(result.ok ? "info" : "warning");
       setOperationMessage(result.message ?? "上线日历调整已保存。");
       router.refresh();
@@ -699,6 +735,7 @@ export function ScheduleWorkbench({ currentUser, data }: { currentUser: AuthUser
   }
 
   async function handleAnalyze() {
+    if (analyzing) return;
     setOperationTone("info");
     setOperationMessage("正在创建测算批次...");
 
@@ -728,7 +765,7 @@ export function ScheduleWorkbench({ currentUser, data }: { currentUser: AuthUser
       const url = window.URL.createObjectURL(blob);
       const link = document.createElement("a");
       link.href = url;
-      link.download = exportFileNameFromResponse(response) ?? `番茄项目规划信息收集-项目排期导出-${new Date().toISOString().slice(0, 10)}.xlsx`;
+      link.download = exportFileNameFromResponse(response) ?? `番茄项目规划信息收集-项目排期导出-${shanghaiToday()}.xlsx`;
       document.body.appendChild(link);
       link.click();
       link.remove();
@@ -744,14 +781,12 @@ export function ScheduleWorkbench({ currentUser, data }: { currentUser: AuthUser
   }
 
   async function requestScheduleAnalyze() {
+    setAnalyzing(true);
     try {
       const response = await fetch("/api/schedule/analyze", {
         method: "POST",
         headers: { "Content-Type": "application/json" },
-        body: JSON.stringify({
-          source: "manual",
-          today: new Date().toISOString().slice(0, 10),
-        }),
+        body: JSON.stringify({ source: "manual" }),
       });
       const result = (await response.json()) as { ok?: boolean; message?: string };
 
@@ -764,6 +799,8 @@ export function ScheduleWorkbench({ currentUser, data }: { currentUser: AuthUser
         ok: false,
         message: "测算接口暂时不可用。",
       };
+    } finally {
+      setAnalyzing(false);
     }
   }
 }
@@ -911,6 +948,7 @@ function cardMonth(card: ProjectCard, viewMode: ViewMode) {
 }
 
 function LaunchCalendarView({
+  onReasonChange,
   months,
   projects,
   cycleOptions,
@@ -926,6 +964,7 @@ function LaunchCalendarView({
   onSaveDrafts,
   isSavingDrafts,
 }: {
+  onReasonChange: (projectId: string, reason: string) => void;
   months: string[];
   projects: CalendarProject[];
   cycleOptions: CalendarCycleOption[];
@@ -933,8 +972,8 @@ function LaunchCalendarView({
   onCycleChange: (startMonth: string) => void;
   selectedProjectId: string;
   onSelect: (projectId: string) => void;
-  onMoveProject: (projectId: string, month: string) => void;
-  onPlanDateChange: (projectId: string, plannedLaunchDate: string) => void;
+  onMoveProject?: (projectId: string, month: string) => void;
+  onPlanDateChange?: (projectId: string, plannedLaunchDate: string) => void;
   movedProjectIds: Set<string>;
   drafts: CalendarMoveDraft[];
   onClearDrafts: () => void;
@@ -1134,7 +1173,7 @@ function LaunchCalendarView({
               上线日历
             </div>
             <div className="mt-1 text-xs text-slate-500">
-              按项目信息表的预估出货日期生成，拖到边缘会自动滚动
+              按项目信息表的预估出货日期归组{onMoveProject ? "" : " · 只读"}
             </div>
           </div>
           <div className="flex flex-wrap items-center justify-end gap-2">
@@ -1162,7 +1201,7 @@ function LaunchCalendarView({
         </div>
 
         {drafts.length > 0 ? (
-          <div className="mt-3 rounded-lg border border-amber-200 bg-amber-50 p-2.5">
+          <form onSubmit={(event) => { event.preventDefault(); onSaveDrafts(); }} className="mt-3 rounded-lg border border-amber-200 bg-amber-50 p-2.5">
             <div className="flex flex-wrap items-center justify-between gap-2">
               <div className="flex items-center gap-2 text-sm font-semibold text-amber-900">
                 <AlertTriangle size={15} />
@@ -1170,13 +1209,14 @@ function LaunchCalendarView({
               </div>
               <div className="flex flex-wrap gap-2">
                 <button
-                  onClick={onSaveDrafts}
+                  type="submit"
                   disabled={isSavingDrafts}
                   className="rounded-md bg-amber-700 px-2.5 py-1 text-xs font-semibold text-white hover:bg-amber-800 disabled:cursor-not-allowed disabled:bg-amber-300"
                 >
                   {isSavingDrafts ? "保存中" : "保存调整"}
                 </button>
                 <button
+                  type="button"
                   onClick={onClearDrafts}
                   disabled={isSavingDrafts}
                   className="rounded-md border border-amber-200 bg-white px-2.5 py-1 text-xs font-semibold text-amber-800 hover:bg-amber-100 disabled:cursor-not-allowed disabled:text-amber-300"
@@ -1195,10 +1235,22 @@ function LaunchCalendarView({
                   <div className="mt-1 text-current/75">
                     {draft.fromDate} → {draft.toDate}
                   </div>
+                  {draft.toDate > draft.fromDate && (
+                    <input
+                      aria-label={`${draft.projectName} 延期原因`}
+                      className="mt-2 h-8 w-full rounded border border-slate-300 bg-white px-2 text-slate-900"
+                      placeholder="延期原因（必填）"
+                      value={draft.reason}
+                      onChange={(event) => onReasonChange(draft.projectId, event.target.value)}
+                      required
+                      pattern=".*\S.*"
+                      disabled={isSavingDrafts}
+                    />
+                  )}
                 </div>
               ))}
             </div>
-          </div>
+          </form>
         ) : null}
       </div>
 
@@ -1247,8 +1299,8 @@ function CalendarMonthCell({
   projects: CalendarProject[];
   selectedProjectId: string;
   onSelect: (projectId: string) => void;
-  onMoveProject: (projectId: string, month: string) => void;
-  onPlanDateChange: (projectId: string, plannedLaunchDate: string) => void;
+  onMoveProject?: (projectId: string, month: string) => void;
+  onPlanDateChange?: (projectId: string, plannedLaunchDate: string) => void;
   onProjectDragStart: () => void;
   onProjectDragMove: (clientY: number) => void;
   onProjectDragEnd: () => void;
@@ -1264,14 +1316,14 @@ function CalendarMonthCell({
     setIsDragOver(false);
     const projectId = event.dataTransfer.getData("text/plain");
     if (projectId) {
-      onMoveProject(projectId, month);
+      onMoveProject?.(projectId, month);
     }
   }
 
   return (
     <div
       onDragOver={(event) => event.preventDefault()}
-      onDragEnter={() => setIsDragOver(true)}
+      onDragEnter={() => setIsDragOver(Boolean(onMoveProject))}
       onDragLeave={() => setIsDragOver(false)}
       onDrop={handleDrop}
       className={clsx(
@@ -1348,7 +1400,7 @@ function CalendarProjectButton({
   project: CalendarProject;
   selected: boolean;
   onSelect: (projectId: string) => void;
-  onPlanDateChange: (projectId: string, plannedLaunchDate: string) => void;
+  onPlanDateChange?: (projectId: string, plannedLaunchDate: string) => void;
   onProjectDragStart: () => void;
   onProjectDragMove: (clientY: number) => void;
   onProjectDragEnd: () => void;
@@ -1358,7 +1410,7 @@ function CalendarProjectButton({
     <div
       role="button"
       tabIndex={0}
-      draggable
+      draggable={Boolean(onPlanDateChange)}
       onDragStart={(event) => {
         onProjectDragStart();
         event.dataTransfer.effectAllowed = "move";
@@ -1377,7 +1429,8 @@ function CalendarProjectButton({
         }
       }}
       className={clsx(
-        "min-h-20 cursor-grab rounded-lg border p-2.5 text-left text-sm shadow-sm transition active:cursor-grabbing hover:ring-2 hover:ring-blue-400",
+        "min-h-20 rounded-lg border p-2.5 text-left text-sm shadow-sm transition hover:ring-2 hover:ring-blue-400",
+        onPlanDateChange ? "cursor-grab active:cursor-grabbing" : "cursor-pointer",
         cardClass[project.riskLevel],
         selected && "ring-2 ring-blue-500",
         moved && "outline outline-2 outline-offset-2 outline-amber-400",
@@ -1388,7 +1441,7 @@ function CalendarProjectButton({
         {moved ? <span className="shrink-0 rounded bg-amber-200 px-1.5 py-0.5 text-[11px] font-semibold text-amber-900">草稿</span> : null}
       </div>
       <div className="mt-2 grid gap-1.5 text-xs">
-        <label className="grid gap-1 rounded bg-white/65 px-2 py-1 text-slate-700">
+        {onPlanDateChange ? <label className="grid gap-1 rounded bg-white/65 px-2 py-1 text-slate-700">
           <span className="font-semibold text-slate-500">计划上线</span>
           <input
             type="date"
@@ -1396,11 +1449,10 @@ function CalendarProjectButton({
             onClick={(event) => event.stopPropagation()}
             onMouseDown={(event) => event.stopPropagation()}
             onKeyDown={(event) => event.stopPropagation()}
-            onInput={(event) => onPlanDateChange(project.projectId, event.currentTarget.value)}
             onChange={(event) => onPlanDateChange(project.projectId, event.target.value)}
             className="h-7 rounded border border-slate-200 bg-white px-2 text-sm font-semibold text-slate-900 outline-none focus:border-blue-400"
           />
-        </label>
+        </label> : <PlanningCardField label="计划上线" value={project.plannedLaunchDate} />}
         <div className="grid grid-cols-2 gap-1.5">
           <PlanningCardField label="预测上线" value={project.forecastLaunchDate ?? "待测算"} />
           <PlanningCardField label="项目组" value={project.projectTeam} />
@@ -1582,6 +1634,7 @@ function displayTaskDetailValue(value: string | number | null) {
 }
 
 type PlanningTableDraft = {
+  reason?: string;
   rowId: string;
   projectId?: string;
   name: string;
@@ -1599,12 +1652,16 @@ type ProjectMutationResponse = {
 };
 
 function PlanningTableView({
+  canEdit,
+  hasCalendarDrafts,
   projects,
   selectedProjectId,
   onSelect,
   onNotify,
   onSaved,
 }: {
+  canEdit: boolean;
+  hasCalendarDrafts: boolean;
   projects: CalendarProject[];
   selectedProjectId: string;
   onSelect: (projectId: string) => void;
@@ -1622,15 +1679,16 @@ function PlanningTableView({
         <div className="flex items-center gap-2 font-semibold">
           <Table2 size={16} />
           表格视图
+          {hasCalendarDrafts && <span className="text-xs font-normal text-amber-800">只读，请先在上线日历保存或清空调整草稿。</span>}
         </div>
         <div className="flex flex-wrap items-center gap-2">
-          <button
+          {canEdit && <button
             onClick={addNewProjectRow}
             className="inline-flex h-8 items-center gap-1.5 rounded-md bg-slate-900 px-2.5 text-xs font-semibold text-white hover:bg-slate-800"
           >
             <Plus size={14} />
             新增项目
-          </button>
+          </button>}
           <button
             onClick={exportProjects}
             className="inline-flex h-8 items-center gap-1.5 rounded-md border border-slate-200 bg-white px-2.5 text-xs font-semibold text-slate-700 hover:bg-slate-50"
@@ -1654,7 +1712,7 @@ function PlanningTableView({
               <th className="border-b border-slate-200 px-3 py-2">状态</th>
               <th className="border-b border-slate-200 px-3 py-2">路线</th>
               <th className="border-b border-slate-200 px-3 py-2">项目组</th>
-              <th className="border-b border-slate-200 px-3 py-2">操作</th>
+              {canEdit && <th className="border-b border-slate-200 px-3 py-2">操作</th>}
             </tr>
           </thead>
           <tbody>
@@ -1757,12 +1815,22 @@ function PlanningTableView({
                     {monthLabelFromDateString(draft.plannedLaunchDate) ?? project.month}
                   </td>
                   <td className="border-b border-slate-100 px-3 py-2" onClick={(event) => event.stopPropagation()}>
-                    <PlanningTableInput
+                    {canEdit ? <PlanningTableInput
                       ariaLabel={`${project.name} 计划上线`}
                       type="date"
                       value={draft.plannedLaunchDate}
-                      onChange={(value) => updateProjectDraft(project, { plannedLaunchDate: value })}
-                    />
+                      onChange={(value) => updateProjectDraft(project, { plannedLaunchDate: value, reason: "" })}
+                    /> : project.plannedLaunchDate}
+                    {canEdit && draft.plannedLaunchDate > project.plannedLaunchDate && (
+                      <div className="mt-1">
+                        <PlanningTableInput
+                          ariaLabel={`${project.name} 延期原因`}
+                          placeholder="延期原因（必填）"
+                          value={draft.reason ?? ""}
+                          onChange={(reason) => updateProjectDraft(project, { reason })}
+                        />
+                      </div>
+                    )}
                   </td>
                   <td className="border-b border-slate-100 px-3 py-2 text-slate-700">
                     {project.forecastLaunchDate ?? "待测算"}
@@ -1773,20 +1841,20 @@ function PlanningTableView({
                     </span>
                   </td>
                   <td className="border-b border-slate-100 px-3 py-2" onClick={(event) => event.stopPropagation()}>
-                    <PlanningTableInput
+                    {canEdit ? <PlanningTableInput
                       ariaLabel={`${project.name} 路线`}
                       value={draft.routeType}
                       onChange={(value) => updateProjectDraft(project, { routeType: value })}
-                    />
+                    /> : project.routeType}
                   </td>
                   <td className="border-b border-slate-100 px-3 py-2" onClick={(event) => event.stopPropagation()}>
-                    <PlanningTableInput
+                    {canEdit ? <PlanningTableInput
                       ariaLabel={`${project.name} 项目组`}
                       value={draft.projectTeam}
                       onChange={(value) => updateProjectDraft(project, { projectTeam: value })}
-                    />
+                    /> : project.projectTeam}
                   </td>
-                  <td className="border-b border-slate-100 px-3 py-2" onClick={(event) => event.stopPropagation()}>
+                  {canEdit && <td className="border-b border-slate-100 px-3 py-2" onClick={(event) => event.stopPropagation()}>
                     <div className="flex items-center gap-2">
                       <TableActionButton
                         icon={<Save size={14} />}
@@ -1802,14 +1870,14 @@ function PlanningTableView({
                         onClick={() => deleteProject(project)}
                       />
                     </div>
-                  </td>
+                  </td>}
                 </tr>
               );
             })}
 
             {!hasRows ? (
               <tr>
-                <td colSpan={10} className="px-3 py-10 text-center text-sm text-slate-400">
+                <td colSpan={canEdit ? 10 : 9} className="px-3 py-10 text-center text-sm text-slate-400">
                   暂无匹配项目
                 </td>
               </tr>
@@ -1827,7 +1895,7 @@ function PlanningTableView({
         name: "",
         licensorName: "",
         ipName: "",
-        plannedLaunchDate: new Date().toISOString().slice(0, 10),
+        plannedLaunchDate: shanghaiToday(),
         routeType: "",
         projectTeam: "",
       },
@@ -1929,6 +1997,10 @@ function PlanningTableView({
       return;
     }
 
+    if (draft.plannedLaunchDate > project.plannedLaunchDate && !draft.reason?.trim()) {
+      onNotify(`请填写「${project.name}」的延期原因。`, "warning");
+      return;
+    }
     setSavingRowId(project.projectId);
     try {
       const response = await fetch(`/api/projects/${project.projectId}`, {
@@ -1936,6 +2008,7 @@ function PlanningTableView({
         headers: { "Content-Type": "application/json" },
         body: JSON.stringify({
           plannedLaunchDate: draft.plannedLaunchDate,
+          reason: draft.reason?.trim(),
           routeType: draft.routeType,
           projectTeamId: draft.projectTeam,
         }),
@@ -2156,58 +2229,6 @@ function csvCell(value: string | number | null | undefined) {
   return `"${String(value ?? "").replace(/"/g, '""')}"`;
 }
 
-function ProjectEntryView({ project, onNotify }: { project: ProjectDetail; onNotify: (message: string) => void }) {
-  return (
-    <section className="rounded-lg border border-slate-200 bg-white">
-      <div className="flex items-center justify-between gap-3 border-b border-slate-200 px-3 py-2 text-sm">
-        <div className="flex items-center gap-2 font-semibold">
-          <FilePenLine size={16} />
-          项目录入视图
-        </div>
-        <button
-          type="button"
-          onClick={() => onNotify("项目录入保存会在项目规划字段确认后接入。")}
-          className="rounded-md bg-slate-900 px-3 py-1.5 text-xs font-semibold text-white hover:bg-slate-700"
-        >
-          保存项目草稿
-        </button>
-      </div>
-
-      <div className="grid gap-4 p-4">
-        <div className="grid grid-cols-2 gap-3 max-md:grid-cols-1">
-          <ReadonlyField label="项目名称" value={project.name} />
-          <ReadonlyField label="计划上线" value={project.plannedFinish} />
-          <ReadonlyField label="项目组" value={project.projectTeam} />
-          <ReadonlyField label="产品研发" value={project.owner} />
-          <ReadonlyField label="产品美术" value={project.artOwner} />
-          <ReadonlyField label="当前阶段" value={project.currentTask} />
-        </div>
-
-        <label className="grid gap-1.5 text-sm">
-          <span className="text-xs font-semibold text-slate-500">规划备注</span>
-          <textarea
-            className="min-h-28 resize-none rounded-lg border border-slate-200 bg-slate-50 px-3 py-2 text-slate-900 outline-none focus:border-blue-300 focus:bg-white"
-            placeholder="记录项目规划依据、版权方要求、上线窗口或需要管理层确认的问题"
-          />
-        </label>
-      </div>
-    </section>
-  );
-}
-
-function ReadonlyField({ label, value }: { label: string; value: string }) {
-  return (
-    <label className="grid gap-1.5 text-sm">
-      <span className="text-xs font-semibold text-slate-500">{label}</span>
-      <input
-        value={value}
-        readOnly
-        className="h-10 rounded-lg border border-slate-200 bg-slate-50 px-3 font-semibold text-slate-900 outline-none"
-      />
-    </label>
-  );
-}
-
 function ProjectDetailPanel({ project, selectedCard }: { project: ProjectDetail; selectedCard?: ProjectCard }) {
   const modelingPercent =
     project.modelingProgress.total > 0
@@ -2403,7 +2424,7 @@ function MetricCard({ metric, index }: { metric: Metric; index: number }) {
   const Icon = index === 0 ? CheckCircle2 : index === 1 || index === 2 ? AlertTriangle : Bell;
 
   return (
-    <div className={clsx("rounded-lg border p-4 shadow-sm", metricToneClass[index] ?? "border-slate-200 bg-white")}>
+    <div className={clsx("rounded-lg border p-3 shadow-sm max-sm:p-2", metricToneClass[index] ?? "border-slate-200 bg-white")}>
       <div className="flex items-start justify-between gap-3">
         <div>
           <div className="text-2xl font-semibold">{metric.value}</div>
@@ -2413,7 +2434,7 @@ function MetricCard({ metric, index }: { metric: Metric; index: number }) {
           <Icon size={16} />
         </span>
       </div>
-      <div className="mt-2 text-xs text-slate-500">{metric.helper}</div>
+      <div className="mt-2 text-xs text-slate-500 max-sm:hidden">{metric.helper}</div>
     </div>
   );
 }
