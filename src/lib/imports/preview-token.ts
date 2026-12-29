@@ -6,7 +6,8 @@ const PREVIEW_TTL_MINUTES = 30;
 
 export type ManagedImportType = "project-main" | "project-main-full-refresh" | "modeling";
 
-type PreviewMetadata = {
+export type PreviewMetadata = {
+  targetVersion?: string;
   importType: ManagedImportType;
   fileHash: string;
   expiresAt: string;
@@ -32,6 +33,7 @@ export async function createImportPreviewToken(input: {
   fileHash: string;
   importedBy: string;
   rowCount?: number;
+  targetVersion?: string;
 }) {
   const expiresAt = new Date(Date.now() + PREVIEW_TTL_MINUTES * 60 * 1000);
   const record = await prisma.dataImport.create({
@@ -44,6 +46,7 @@ export async function createImportPreviewToken(input: {
       rawMetadata: {
         importType: input.importType,
         fileHash: input.fileHash,
+        targetVersion: input.targetVersion,
         expiresAt: expiresAt.toISOString(),
         fileName: input.fileName,
       } satisfies PreviewMetadata,
@@ -130,6 +133,7 @@ function parsePreviewMetadata(value: unknown): PreviewMetadata | null {
     importType,
     fileHash,
     expiresAt,
+    targetVersion: typeof metadata.targetVersion === "string" ? metadata.targetVersion : undefined,
     usedAt: typeof metadata.usedAt === "string" ? metadata.usedAt : undefined,
     fileName: typeof metadata.fileName === "string" ? metadata.fileName : undefined,
   };

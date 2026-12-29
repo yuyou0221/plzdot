@@ -6,19 +6,20 @@ import { canonicalTaskRuleWhere } from "@/lib/schedule-task-rules";
 
 export async function loadProjectAnalysisV5InputFromDatabase(
   options: ScheduleAnalyzeOptions = {},
+  db: Pick<typeof prisma, "project" | "projectTask" | "taskRule"> = prisma,
 ): Promise<ProjectAnalysisV5ExtractedInput> {
-  const projects = await prisma.project.findMany({
+  const projects = await db.project.findMany({
     where: options.projectIds?.length ? { id: { in: options.projectIds } } : excludeScheduleSimulationProjectsWhere(),
     orderBy: { plannedLaunchDate: "asc" },
   });
 
   const projectIdList = projects.map((project) => project.id);
   const [projectTasks, taskRules] = await Promise.all([
-    prisma.projectTask.findMany({
+    db.projectTask.findMany({
       where: projectIdList.length ? { projectId: { in: projectIdList } } : undefined,
       orderBy: [{ projectId: "asc" }, { taskNo: "asc" }],
     }),
-    prisma.taskRule.findMany({
+    db.taskRule.findMany({
       where: canonicalTaskRuleWhere(),
       orderBy: { taskNo: "asc" },
     }),

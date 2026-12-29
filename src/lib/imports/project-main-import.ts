@@ -4,11 +4,13 @@ import path from "node:path";
 import type { Prisma } from "@prisma/client";
 import { prisma } from "@/lib/db/prisma";
 import {
+  createProgressResolver,
   extractProjectWorkbook,
-  previewProjectMainImport,
+  previewExtractedWorkbook,
   type ProjectMainImportMode,
   type ProjectMainImportPreview,
 } from "@/lib/imports/project-main-preview";
+import type { PreviewMetadata } from "@/lib/imports/preview-token";
 import { removedFromScheduleStatus } from "@/lib/schedule-simulation";
 import { ingestProjectTaskFactEventWithTx, parseProjectTaskFactEvent } from "@/lib/schedule-task-fact-events-core";
 import { canonicalTaskRuleWhere } from "@/lib/schedule-task-rules";
@@ -82,14 +84,25 @@ export async function applyProjectMainImport(
   workbookPath: string,
   fileName: string,
   importedBy: string,
-  options: { mode?: ProjectMainImportMode } = {},
+  options: { mode?: ProjectMainImportMode; previewToken?: { id: string; metadata: PreviewMetadata } } = {},
 ): Promise<ProjectMainImportApplyResult> {
   const mode = options.mode ?? "merge";
-  const preview = await previewProjectMainImport(workbookPath, fileName, { mode });
   const workbook = await extractProjectWorkbook(workbookPath);
-  assertPreviewCanBeApplied(preview);
 
   return prisma.$transaction(async (tx) => {
+    const preview = await previewExtractedWorkbook(tx, workbook, fileName, mode);
+    assertPreviewCanBeApplied(preview);
+    const token = options.previewToken;
+    if (token) {
+      if (token.metadata.targetVersion !== preview.targetVersion || Date.parse(token.metadata.expiresAt) <= Date.now()) {
+        throw new ProjectMainImportValidationError("预览已过期或项目、进度已变化，请重新预览后确认。");
+      }
+      const claimed = await tx.dataImport.updateMany({
+        where: { id: token.id, importStatus: "预览通过" },
+        data: { importStatus: "已导入", rawMetadata: { ...token.metadata, usedAt: new Date().toISOString() } },
+      });
+      if (claimed.count !== 1) throw new ProjectMainImportValidationError("预览已使用，请核对记录。");
+    }
     const importRecord = await tx.dataImport.create({
       data: {
         importType: mode === "full-refresh" ? "项目主数据全量更新" : "项目主数据导入",
@@ -119,19 +132,17 @@ export async function applyProjectMainImport(
     const plannedLaunchAdjustments: PlannedLaunchAdjustmentRecord[] = [];
     for (const row of preview.rows) {
       if (row.matchStatus === "matched" && row.matchedProjectId) {
-        const existingProject = row.plannedLaunchDate
-          ? await tx.project.findUnique({
-              where: { id: row.matchedProjectId },
-              select: { id: true, plannedLaunchDate: true, projectName: true },
-            })
-          : null;
+        const existingProject = await tx.project.findUniqueOrThrow({
+          where: { id: row.matchedProjectId },
+          select: { id: true, plannedLaunchDate: true, projectName: true, notes: true },
+        });
 
         await tx.project.update({
           where: { id: row.matchedProjectId },
-          data: projectUpdateData(row, importRecord.id),
+          data: projectUpdateData(row, importRecord.id, existingProject.notes),
         });
 
-        if (existingProject && row.plannedLaunchDate) {
+        if (row.plannedLaunchDate) {
           const adjustmentRecord = await recordPlannedLaunchDateAdjustment(tx, {
             projectId: existingProject.id,
             projectName: existingProject.projectName,
@@ -140,7 +151,7 @@ export async function applyProjectMainImport(
             source: "project-main-import",
             adjustmentType: "Excel主数据规划调整",
             cardType: "Excel项目主数据行",
-            reason: `${existingProject.projectName} 计划上线由 Excel 导入从 ${formatDate(existingProject.plannedLaunchDate)} 调整到 ${row.plannedLaunchDate}`,
+            reason: row.delayReason || `${existingProject.projectName} 计划上线由 Excel 导入从 ${formatDate(existingProject.plannedLaunchDate)} 调整到 ${row.plannedLaunchDate}`,
             createdByName: importedBy,
           });
 
@@ -169,7 +180,7 @@ export async function applyProjectMainImport(
     }
 
     const taskRuleWarnings = await compareWorkbookTaskRules(tx, workbook.taskRules);
-    const actualImport = await applyActualTaskFactsFromWorkbook(tx, workbook.actuals, workbook.taskRules, importedBy);
+    const actualImport = await applyActualTaskFactsFromWorkbook(tx, workbook.actuals, workbook.taskRules, importedBy, importRecord.id);
 
     await tx.dataImport.update({
       where: { id: importRecord.id },
@@ -221,12 +232,18 @@ export async function applyProjectMainImport(
       requiresRecalculation: true,
       previewSummary: preview.summary,
     };
-  });
+  }, { timeout: 120_000, isolationLevel: "Serializable" });
 }
 
 function assertPreviewCanBeApplied(preview: ProjectMainImportPreview) {
   const blockers: string[] = [];
 
+  if (preview.actualTaskFactsPreview.blockingIssues.length) {
+    throw new ProjectMainImportValidationError(preview.actualTaskFactsPreview.blockingIssues.slice(0, 3).join(" "));
+  }
+  if (!preview.summary.totalRows) {
+    throw new ProjectMainImportValidationError("未读取到项目行，已取消导入。");
+  }
   if (preview.summary.invalidRows > 0 || preview.summary.errorCount > 0) {
     blockers.push(`有 ${preview.summary.invalidRows} 行不可导入，请先修正必填字段。`);
   }
@@ -249,11 +266,9 @@ async function archiveProjectsRemovedFromExcel(tx: Prisma.TransactionClient, pro
   }
 
   await Promise.all([
-    tx.scheduleProjectResult.deleteMany({ where: { projectId: { in: uniqueProjectIds } } }),
-    tx.scheduleTaskResult.deleteMany({ where: { projectId: { in: uniqueProjectIds } } }),
+    // Historical schedule batches are immutable. The active project filter handles removal.
     tx.workTask.deleteMany({ where: { projectId: { in: uniqueProjectIds } } }),
     tx.taskCard.deleteMany({ where: { projectId: { in: uniqueProjectIds } } }),
-    tx.alert.deleteMany({ where: { projectId: { in: uniqueProjectIds } } }),
   ]);
 
   const result = await tx.project.updateMany({
@@ -274,6 +289,13 @@ function projectCreateData(row: ProjectPreviewRow, importId: string) {
   }
 
   return {
+    ...projectFields(row, importId),
+    plannedLaunchDate: dateOnly(row.plannedLaunchDate),
+  };
+}
+
+function projectFields(row: ProjectPreviewRow, importId: string) {
+  return {
     projectCode: nullableText(row.projectCode),
     projectName: row.projectName,
     ipName: nullableText(row.ipName),
@@ -285,7 +307,6 @@ function projectCreateData(row: ProjectPreviewRow, importId: string) {
     projectLevel: nullableText(row.projectLevel),
     routeType: nullableText(row.routeType),
     needThreeView: row.needThreeView,
-    plannedLaunchDate: dateOnly(row.plannedLaunchDate),
     projectStartDate: nullableDate(row.projectStartDate),
     projectTeamId: nullableText(row.projectTeam),
     projectOwnerId: nullableText(row.productOwner),
@@ -300,15 +321,22 @@ function projectCreateData(row: ProjectPreviewRow, importId: string) {
   };
 }
 
-function projectUpdateData(row: ProjectPreviewRow, importId: string) {
-  const data = projectCreateData({ ...row, plannedLaunchDate: row.plannedLaunchDate || "2000-01-01" }, importId);
-  const { plannedLaunchDate, notes, ...rest } = data;
-
-  return {
-    ...rest,
-    ...(row.plannedLaunchDate ? { plannedLaunchDate } : {}),
-    ...(buildProjectNotes(row) ? { notes } : {}),
-  };
+function projectUpdateData(row: ProjectPreviewRow, importId: string, previousNotes: string | null) {
+  const data = projectFields(row, importId);
+  // Blank cells cannot clear stored values. Keep 0 and false.
+  const patch: Prisma.ProjectUpdateInput = Object.fromEntries(
+    Object.entries(data).filter(([key, value]) => value !== null && (key !== "status" || !!row.status)),
+  );
+  if (row.plannedLaunchDate) patch.plannedLaunchDate = dateOnly(row.plannedLaunchDate);
+  if (data.notes && previousNotes) {
+    // Annual plan, urgency and the free-text note share one legacy database column.
+    const retained = previousNotes.split("\n").filter((line) =>
+      !(row.annualPlan && line.startsWith("年度规划：")) &&
+      !(row.urgency && line.startsWith("紧急程度：")) &&
+      !(row.notes && line.startsWith("备注：")));
+    patch.notes = [...retained, data.notes].join("\n");
+  }
+  return patch;
 }
 
 async function compareWorkbookTaskRules(tx: Prisma.TransactionClient, taskRules: Array<Record<string, unknown>>) {
@@ -361,6 +389,7 @@ async function applyActualTaskFactsFromWorkbook(
   actuals: Array<Record<string, unknown>>,
   taskRules: Array<Record<string, unknown>>,
   importedBy: string,
+  importId: string,
 ) {
   const result: ActualTaskFactsApplySummary = {
     actualRowsTotal: actuals.length,
@@ -392,39 +421,13 @@ async function applyActualTaskFactsFromWorkbook(
       projectName: true,
     },
   });
-  const projectById = new Map(projects.map((project) => [normalizeKey(project.id), project]));
-  const projectByCode = uniqueMap(projects, (project) => normalizeKey(project.projectCode));
-  const projectByName = uniqueMap(projects, (project) => normalizeKey(project.projectName));
-  const taskNoByName = await buildTaskNoByName(tx, taskRules);
+  const resolve = await createProgressResolver(tx, projects, taskRules);
 
   for (const [index, record] of actuals.entries()) {
     const rowNumber = index + 2;
-    const recordKey = stringFieldAny(record, ["recordKey", "记录Key"]);
-    const projectId = stringFieldAny(record, ["项目ID", "系统项目ID", "系统 projectId", "projectId"]);
-    const projectName = stringFieldAny(record, ["项目名称", "projectName"]);
-    const recordKeyProjectCode = projectCodeFromRecordKey(recordKey);
-    const explicitProjectCode = stringFieldAny(record, ["业务项目编号", "项目编号", "项目编码", "projectCode"]);
-    const projectCode = recordKeyProjectCode || explicitProjectCode;
-    const projectMatch = resolveActualProject({
-      projectById,
-      projectByCode,
-      projectByName,
-      recordKeyProjectCode,
-      projectId,
-      explicitProjectCode,
-      projectName,
-    });
-
-    const taskName = stringFieldAny(record, ["taskName", "任务名称"]);
-    const taskNo =
-      taskNoFromRecordKey(recordKey) ||
-      numberFieldAny(record, ["taskNo", "taskId", "任务编号", "任务ID"]) ||
-      taskNoByName.get(normalizeKey(taskName));
-
-    const taskStatus = stringFieldAny(record, ["taskStatus", "任务状态", "状态", "status"]);
-    const actualStartDate = dateFromValue(fieldAny(record, ["实际开始日期", "actualStartDate"]));
-    const actualFinishDate = dateFromValue(fieldAny(record, ["实际完成日期", "actualFinishDate"]));
-    const expectedFinishDate = dateFromValue(fieldAny(record, ["推进中任务预期完成时间", "预计完成日期", "expectedFinishDate"]));
+    const { projectMatch, projectId, projectName, projectCode, taskName, taskNo, current,
+      actualStartDate, actualFinishDate, expectedFinishDate, problem } = resolve(record);
+    if (problem) throw new ProjectMainImportValidationError("实际进度第 " + rowNumber + " 行：" + problem);
     const note = stringFieldAny(record, ["备注", "父记录", "note"]);
 
     if (!projectMatch.project) {
@@ -477,42 +480,43 @@ async function applyActualTaskFactsFromWorkbook(
 
     result.actualRowsMatched += 1;
 
+    // Compare to current facts, not every historical value. A -> B -> A is a real correction.
+    const changed = (next: string, previous?: Date | null) => {
+      if (next && previous && next === formatDate(previous)) {
+        result.actualFactsSkippedExisting += 1;
+        return "";
+      }
+      return next;
+    };
+    const start = changed(actualStartDate, current?.actualStartDate);
+    const finish = changed(actualFinishDate, current?.actualFinishDate);
     const events = buildActualFactEvents({
       projectId: projectMatch.project.id,
       taskNo,
       taskName,
       importedBy,
-      actualStartDate,
-      actualFinishDate,
-      expectedFinishDate,
-      taskStatus,
+      actualStartDate: start,
+      // When moving both dates past the old finish, write them together to avoid
+      // a transient inverted range. Otherwise keep the individual start event.
+      combineDates: !!(start && finish && current?.actualFinishDate && start > formatDate(current.actualFinishDate)),
+      actualFinishDate: finish,
+      expectedFinishDate: changed(expectedFinishDate, current?.expectedFinishDate),
       note,
     });
 
     for (const eventInput of events) {
-      const event = parseProjectTaskFactEvent(eventInput);
+      const event = parseProjectTaskFactEvent({ ...eventInput, eventId: eventInput.eventId + ':' + importId });
       const ingestResult = await ingestProjectTaskFactEventWithTx(tx, event);
 
+      if (!ingestResult.ok) {
+        throw new ProjectMainImportValidationError("实际进度第 " + rowNumber + " 行：" + ingestResult.message);
+      }
       if (ingestResult.duplicate) {
         result.actualFactsSkippedExisting += 1;
         continue;
       }
-      if (ingestResult.ok) {
-        result.actualFactsCreated += 1;
-        result.actualFactsUpdated += 1;
-        continue;
-      }
-
-      result.failed += 1;
-      pushSample(result.actualSkippedRowSamples, {
-        rowNumber,
-        projectName,
-        projectCode,
-        projectId: projectMatch.project.id,
-        taskName,
-        taskNo,
-        reason: ingestResult.message,
-      });
+      result.actualFactsCreated += 1;
+      result.actualFactsUpdated += 1;
     }
   }
 
@@ -522,51 +526,8 @@ async function applyActualTaskFactsFromWorkbook(
   return result;
 }
 
-function resolveActualProject({
-  projectById,
-  projectByCode,
-  projectByName,
-  recordKeyProjectCode,
-  projectId,
-  explicitProjectCode,
-  projectName,
-}: {
-  projectById: Map<string, { id: string; projectCode: string | null; projectName: string }>;
-  projectByCode: Map<string, { id: string; projectCode: string | null; projectName: string }>;
-  projectByName: Map<string, { id: string; projectCode: string | null; projectName: string }>;
-  recordKeyProjectCode: string;
-  projectId: string;
-  explicitProjectCode: string;
-  projectName: string;
-}) {
-  const byRecordKey = projectByCode.get(normalizeKey(recordKeyProjectCode));
-  if (byRecordKey) {
-    return { project: byRecordKey, reason: "recordKey 业务编号匹配", usedNameFallback: false };
-  }
-
-  const byId = projectById.get(normalizeKey(projectId));
-  if (byId) {
-    return { project: byId, reason: "项目ID匹配", usedNameFallback: false };
-  }
-
-  const byCode = projectByCode.get(normalizeKey(explicitProjectCode));
-  if (byCode) {
-    return { project: byCode, reason: "业务项目编号匹配", usedNameFallback: false };
-  }
-
-  const byName = projectByName.get(normalizeKey(projectName));
-  if (byName) {
-    return { project: byName, reason: "项目名称精确唯一匹配", usedNameFallback: true };
-  }
-
-  return {
-    project: null,
-    reason: projectName ? "项目名称未匹配到唯一项目" : "缺少项目ID、业务编号和项目名称",
-    usedNameFallback: false,
-  };
-}
-
 function buildActualFactEvents({
+  combineDates,
   projectId,
   taskNo,
   taskName,
@@ -574,23 +535,22 @@ function buildActualFactEvents({
   actualStartDate,
   actualFinishDate,
   expectedFinishDate,
-  taskStatus,
   note,
 }: {
   projectId: string;
   taskNo: number;
   taskName: string;
   importedBy: string;
+  combineDates: boolean;
   actualStartDate: string;
   actualFinishDate: string;
   expectedFinishDate: string;
-  taskStatus: string;
   note: string;
 }) {
   const name = taskName || `#${taskNo}`;
-  const events: Array<Parameters<typeof parseProjectTaskFactEvent>[0]> = [];
+  const events: Array<ReturnType<typeof parseProjectTaskFactEvent>> = [];
 
-  if (actualStartDate) {
+  if (actualStartDate && !combineDates) {
     events.push({
       eventId: `manual-excel:task-fact:${projectId}:${taskNo}:task_started:${actualStartDate}`,
       eventType: "task_started",
@@ -624,7 +584,7 @@ function buildActualFactEvents({
       operatorName: importedBy,
       payload: {
         expectedFinishDate,
-        status: taskStatus || "进行中",
+        status: "进行中",
         note: note || `Excel 导入：${name} 更新预计完成。`,
       },
     });
@@ -655,66 +615,12 @@ function buildActualFactEvents({
   return events;
 }
 
-async function buildTaskNoByName(tx: Prisma.TransactionClient, workbookTaskRules: Array<Record<string, unknown>>) {
-  const taskNoByName = new Map<string, number>();
-
-  for (const record of workbookTaskRules) {
-    const taskNo = numberFieldAny(record, ["taskId", "taskNo", "任务编号", "任务ID"]);
-    const taskName = stringFieldAny(record, ["taskName", "任务名称"]);
-    if (taskNo && taskName) {
-      taskNoByName.set(normalizeKey(taskName), taskNo);
-    }
-  }
-
-  const dbRules = await tx.taskRule.findMany({
-    where: canonicalTaskRuleWhere(),
-    select: { taskNo: true, taskName: true },
-  });
-  for (const rule of dbRules) {
-    taskNoByName.set(normalizeKey(rule.taskName), rule.taskNo);
-  }
-
-  return taskNoByName;
-}
-
-function uniqueMap<T>(items: T[], keyOf: (item: T) => string) {
-  const counts = new Map<string, number>();
-  const values = new Map<string, T>();
-
-  for (const item of items) {
-    const key = keyOf(item);
-    if (!key) continue;
-    counts.set(key, (counts.get(key) ?? 0) + 1);
-    values.set(key, item);
-  }
-
-  for (const [key, count] of counts.entries()) {
-    if (count > 1) {
-      values.delete(key);
-    }
-  }
-
-  return values;
-}
-
 function pushSample(samples: ActualTaskFactSample[], sample: ActualTaskFactSample) {
   if (samples.length >= 10) {
     return;
   }
 
   samples.push(sample);
-}
-
-function projectCodeFromRecordKey(recordKey: string) {
-  const match = recordKey.match(/^([^-]+)-\d+$/);
-  return match?.[1] ?? "";
-}
-
-function taskNoFromRecordKey(recordKey: string) {
-  const match = recordKey.match(/-(\d+)$/);
-  if (!match) return null;
-  const value = Number(match[1]);
-  return Number.isInteger(value) ? value : null;
 }
 
 function occurredAtFromDate(dateText: string) {
@@ -743,27 +649,6 @@ function numberFieldAny(record: Record<string, unknown>, keys: string[]) {
   const number = Number(String(value).trim());
 
   return Number.isInteger(number) ? number : null;
-}
-
-function dateFromValue(value: unknown) {
-  if (isBlankValue(value)) return "";
-  if (value instanceof Date && !Number.isNaN(value.getTime())) {
-    return formatDate(value);
-  }
-
-  if (typeof value === "number" && Number.isFinite(value)) {
-    const excelEpoch = Date.UTC(1899, 11, 30, 12);
-    return formatDate(new Date(excelEpoch + Math.round(value) * 24 * 60 * 60 * 1000));
-  }
-
-  const text = String(value).trim();
-  const dateMatch = text.match(/^(\d{4})[-/](\d{1,2})[-/](\d{1,2})$/);
-  if (dateMatch) {
-    return `${dateMatch[1]}-${String(Number(dateMatch[2])).padStart(2, "0")}-${String(Number(dateMatch[3])).padStart(2, "0")}`;
-  }
-
-  const parsed = new Date(text);
-  return Number.isNaN(parsed.getTime()) ? "" : formatDate(parsed);
 }
 
 function isBlankValue(value: unknown) {

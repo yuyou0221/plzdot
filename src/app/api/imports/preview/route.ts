@@ -48,7 +48,16 @@ export async function POST(request: Request) {
         importType === "modeling"
           ? await previewModelingImport(workbookPath, file.name)
           : await previewProjectMainImport(workbookPath, file.name, { mode: projectImportMode(importType) });
+      if ("targetVersion" in preview &&
+          (!preview.summary.totalRows || preview.summary.errorCount || preview.summary.conflictRows || preview.summary.unverifiedRows)) {
+        return NextResponse.json({
+          ok: true,
+          message: !preview.summary.totalRows ? "没有有效项目行，导入已暂停。" : "发现无法导入的内容，请核对错误行后重新预览。",
+          preview,
+        });
+      }
       const token = await createImportPreviewToken({
+        targetVersion: "targetVersion" in preview ? preview.targetVersion : undefined,
         importType: importType as ManagedImportType,
         fileName: file.name,
         fileHash,
@@ -58,7 +67,7 @@ export async function POST(request: Request) {
 
       return NextResponse.json({
         ok: true,
-        message: "预览已生成。本次没有写入数据库，请用同一份文件确认导入。",
+        message: "预览已生成，尚未修改业务数据。请用同一份文件确认导入。",
         preview,
         ...token,
       });

@@ -1,4 +1,6 @@
-import { persistScheduleAnalysis } from "@/lib/schedule-engine/adapters";
+import { prisma } from "@/lib/db/prisma";
+import { officialScheduleRunWhere } from "@/lib/schedule-engine/official-runs";
+import { persistScheduleAnalysis, persistScheduleAnalysisWithTx } from "@/lib/schedule-engine/adapters";
 import type {
   ScheduleAnalyzeOptions,
   ScheduleEnginePayload,
@@ -39,6 +41,34 @@ export async function runAndPersistScheduleAnalysis(
     engineVersion: engine.engineVersion,
     payload,
   };
+}
+
+// Serialize publication across processes. Read inputs only after obtaining the lock,
+// so a slower, older calculation cannot replace newer cards. Failure rolls back the batch.
+export async function publishOfficialSchedule(scheduleRunId: string, today?: string) {
+  return prisma.$transaction(async (tx) => {
+    await tx.$queryRaw`SELECT 1 AS locked FROM pg_advisory_xact_lock(512760, 1)`;
+    const engine = createProjectAnalysisV5ScheduleEnginePort({
+      loadInput: (options) => loadProjectAnalysisV5InputFromDatabase(options, tx),
+    });
+    const payload = await engine.runAnalysis({ today });
+    await persistScheduleAnalysisWithTx(tx, scheduleRunId, payload);
+    const latest = await tx.scheduleRun.findFirst({
+      where: officialScheduleRunWhere(),
+      orderBy: { calculatedAt: "desc" },
+      select: { calculatedAt: true },
+    });
+    await tx.scheduleRun.update({
+      where: { id: scheduleRunId },
+      data: {
+        runStatus: "成功",
+        calculatedAt: new Date(Math.max(Date.now(), (latest?.calculatedAt.getTime() ?? 0) + 1)),
+        scriptName: engine.engineName,
+        scriptVersion: engine.engineVersion,
+      },
+    });
+    return payload;
+  }, { maxWait: 10_000, timeout: 90_000 });
 }
 
 export async function persistScheduleEngineResult(

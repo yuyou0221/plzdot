@@ -1,5 +1,6 @@
 import "server-only";
 
+import { createHash } from "node:crypto";
 import { spawn } from "node:child_process";
 import path from "node:path";
 import { prisma } from "@/lib/db/prisma";
@@ -9,6 +10,8 @@ import { removedFromScheduleStatus } from "@/lib/schedule-simulation";
 import { canonicalTaskRuleWhere } from "@/lib/schedule-task-rules";
 
 export type ProjectMainImportMode = "merge" | "full-refresh";
+
+type ImportReader = Pick<typeof prisma, "project" | "projectTask" | "taskRule">;
 
 type ExtractedWorkbook = {
   workbook: string;
@@ -41,6 +44,7 @@ type PreviewIssue = {
 };
 
 type ProjectPreviewRow = {
+  delayReason: string;
   rowNumber: number;
   projectId: string;
   projectName: string;
@@ -95,6 +99,8 @@ export type ActualTaskFactSample = {
 };
 
 export type ActualTaskFactsPreview = {
+  blockingIssues: string[];
+  progressVersion: string;
   actualRowsTotal: number;
   actualRowsMatched: number;
   actualRowsSkipped: number;
@@ -108,6 +114,7 @@ export type ActualTaskFactsPreview = {
 };
 
 export type ProjectMainImportPreview = {
+  targetVersion: string;
   importType: "project-main" | "project-main-full-refresh";
   importMode: ProjectMainImportMode;
   importTypeLabel: string;
@@ -205,10 +212,14 @@ export async function previewProjectMainImport(
   fileName: string,
   options: { mode?: ProjectMainImportMode } = {},
 ): Promise<ProjectMainImportPreview> {
-  const mode = options.mode ?? "merge";
-  const workbook = await extractProjectWorkbook(workbookPath);
+  return previewExtractedWorkbook(prisma, await extractProjectWorkbook(workbookPath), fileName, options.mode ?? "merge");
+}
+
+export async function previewExtractedWorkbook(
+  db: ImportReader, workbook: ExtractedWorkbook, fileName: string, mode: ProjectMainImportMode,
+): Promise<ProjectMainImportPreview> {
   const projectRecords = workbook.projects.filter(isProjectRecordCandidate);
-  const existingProjectResult = await loadExistingProjects();
+  const existingProjectResult = await loadExistingProjects(db);
   const existingProjects = existingProjectResult.projects;
   const existingRefs = buildExistingRefs(existingProjects);
   const duplicateIndexes = duplicateIdentityIndexes(projectRecords);
@@ -226,6 +237,16 @@ export async function previewProjectMainImport(
       { mode, matchedProjectIds },
     ),
   );
+  const seenCodes = new Set<string>();
+  for (const row of rows) {
+    const code = normalizeKey(row.projectCode);
+    if (!code) continue;
+    if (seenCodes.has(code) || existingProjects.some((p) => normalizeKey(p.projectCode) === code && p.id !== row.matchedProjectId)) {
+      row.matchStatus = "conflict";
+      row.issues.push({ severity: "error", message: "项目编号 " + row.projectCode + " 已对应其他项目或在表中重复，请核对项目 ID 和编号。" });
+    }
+    seenCodes.add(code);
+  }
   const issueCounts = countIssues(rows);
   const fullRefresh = mode === "full-refresh" ? buildFullRefreshPreview(existingProjects, rows) : undefined;
   // Apply writes project rows before resolving progress. Include newly created and
@@ -234,11 +255,22 @@ export async function previewProjectMainImport(
   for (const row of rows) {
     if (row.matchStatus !== "new" && row.matchStatus !== "matched") continue;
     const id = row.matchedProjectId ?? "";
-    progressProjects.set(id || `new-row:${row.rowNumber}`, { id, projectCode: row.projectCode, projectName: row.projectName });
+    const previousCode = progressProjects.get(id)?.projectCode;
+    progressProjects.set(id || `new-row:${row.rowNumber}`, { id, projectCode: row.projectCode || previousCode || null, projectName: row.projectName });
   }
-  const actualTaskFactsPreview = await previewActualTaskFacts(workbook.actuals, workbook.taskRules, [...progressProjects.values()]);
+  const actualTaskFactsPreview = await previewActualTaskFacts(db, workbook.actuals, workbook.taskRules, [...progressProjects.values()]);
+  const affectedIds = new Set([
+    ...rows.map((r) => r.matchedProjectId),
+    ...(fullRefresh?.staleProjects.map((p) => p.projectId) ?? []),
+  ]);
+  const versions = existingProjects.filter((p) => affectedIds.has(p.id))
+    .map((p) => p.id + ":" + p.updatedAt.toISOString()).sort();
+  const targetVersion = createHash("sha256").update(JSON.stringify([
+    versions, rows.map((r) => r.matchedProjectId), actualTaskFactsPreview.progressVersion,
+  ])).digest("hex");
 
   return {
+    targetVersion,
     importType: mode === "full-refresh" ? "project-main-full-refresh" : "project-main",
     importMode: mode,
     importTypeLabel: mode === "full-refresh" ? "项目主数据全量更新" : "项目主数据导入",
@@ -253,16 +285,19 @@ export async function previewProjectMainImport(
       totalRows: rows.length,
       matchedRows: rows.filter((row) => row.matchStatus === "matched").length,
       newRows: rows.filter((row) => row.matchStatus === "new").length,
-      conflictRows: rows.filter((row) => row.matchStatus === "conflict").length,
+      conflictRows: rows.filter((row) => row.matchStatus === "conflict").length + actualTaskFactsPreview.blockingIssues.length,
       invalidRows: rows.filter((row) => row.matchStatus === "invalid").length,
       unverifiedRows: rows.filter((row) => row.matchStatus === "unverified").length,
-      errorCount: issueCounts.error,
+      errorCount: issueCounts.error + actualTaskFactsPreview.blockingIssues.length,
       warningCount: issueCounts.warning + existingProjectResult.globalIssues.filter((issue) => issue.severity === "warning").length,
       infoCount: issueCounts.info + existingProjectResult.globalIssues.filter((issue) => issue.severity === "info").length,
       requiresRecalculation: true,
       staleProjectCount: fullRefresh?.staleProjects.length ?? 0,
     },
-    globalIssues: existingProjectResult.globalIssues,
+    globalIssues: [
+      ...existingProjectResult.globalIssues,
+      ...actualTaskFactsPreview.blockingIssues.slice(0, 20).map((message) => ({ severity: "error" as const, message })),
+    ],
     referenceChanges: collectReferenceChanges(rows, existingRefs),
     monthBuckets: buildMonthBuckets(rows),
     ...(fullRefresh ? { fullRefresh } : {}),
@@ -312,9 +347,9 @@ function runCommand(command: string, args: string[]): Promise<CommandResult> {
   });
 }
 
-async function loadExistingProjects(): Promise<{ projects: ExistingProject[]; canMatchExisting: boolean; globalIssues: PreviewIssue[] }> {
+async function loadExistingProjects(db: ImportReader): Promise<{ projects: ExistingProject[]; canMatchExisting: boolean; globalIssues: PreviewIssue[] }> {
   try {
-    const projects = await prisma.project.findMany({
+    const projects = await db.project.findMany({
       select: {
         id: true,
         projectCode: true,
@@ -377,6 +412,7 @@ function previewProjectRow(
   const annualPlan = stringFieldAny(record, ANNUAL_PLAN_FIELDS);
   const urgency = stringFieldAny(record, URGENCY_FIELDS);
   const notes = stringFieldAny(record, NOTES_FIELDS);
+  const delayReason = stringFieldAny(record, ["延期原因", "上线延期原因", "计划上线延期原因"]);
   const issues: PreviewIssue[] = [];
 
   for (const blockedField of calculatedFieldsInRecord(record)) {
@@ -412,13 +448,23 @@ function previewProjectRow(
 
   if (match.status === "matched" && match.project) {
     options.matchedProjectIds.add(match.project.id);
+    if (plannedLaunchDate && plannedLaunchDate > formatDate(match.project.plannedLaunchDate) && !delayReason) {
+      issues.push({ severity: "error", message: "上线日期推迟，请在 Excel 的“延期原因”列填写业务原因。" });
+    }
   }
 
+  if (match.status === "new" && !projectStartDate) {
+    issues.push({ severity: "error", message: "新增项目须填写启动日期，避免排期漏项。" });
+  }
+  if ((fieldAny(record, PROJECT_START_DATE_FIELDS) !== undefined && !validDate(projectStartDate)) ||
+      (plannedLaunchDate && !validDate(plannedLaunchDate))) {
+    issues.push({ severity: "error", message: "请核对项目启动日期和计划上线日期。" });
+  }
   if (match.status === "new" && !plannedLaunchDate) {
     issues.push({ severity: "error", message: "新增项目缺少计划上线日期，无法创建。" });
   }
   if (match.status === "conflict" && projectId) {
-    issues.push({ severity: "error", message: "项目ID没有匹配到现有项目；请修正项目ID，或删除项目ID后按项目名称 + 版权方 + IP 创建新项目。" });
+    issues.push({ severity: "error", message: match.matchBy + "，请核对后重新预览。" });
   }
   if (!existingRefs.licensors.has(normalizeKey(licensorName)) && licensorName) {
     issues.push({ severity: "info", message: `将新增版权方：${licensorName}` });
@@ -462,6 +508,7 @@ function previewProjectRow(
     annualPlan,
     urgency,
     notes,
+    delayReason,
     matchStatus: hasError ? "invalid" : match.status,
     matchBy: hasError ? "校验错误" : match.matchBy,
     matchedProjectId: match.project?.id,
@@ -478,6 +525,13 @@ function matchProject(
   if (candidate.projectId) {
     const matches = existingProjects.filter((project) => normalizeKey(project.id) === normalizeKey(candidate.projectId));
     if (matches.length === 1) {
+      const other = existingProjects.find((p) => p.id !== matches[0].id &&
+        normalizeKey(p.projectName) === normalizeKey(candidate.projectName) &&
+        normalizeKey(p.licensorName) === normalizeKey(candidate.licensorName) &&
+        normalizeKey(p.ipName) === normalizeKey(candidate.ipName));
+      if (other && normalizeKey(matches[0].projectName) !== normalizeKey(candidate.projectName)) {
+        return { status: "conflict", matchBy: "项目 ID 与名称、版权方、IP 指向不同的项目" };
+      }
       if (options.matchedProjectIds.has(matches[0].id)) {
         return { status: "conflict", matchBy: "项目ID在本次 Excel 中被重复匹配" };
       }
@@ -556,11 +610,14 @@ function buildFullRefreshPreview(existingProjects: ExistingProject[], rows: Proj
 }
 
 async function previewActualTaskFacts(
+  db: ImportReader,
   actuals: Array<Record<string, unknown>>,
   taskRules: Array<Record<string, unknown>>,
   existingProjects: ProgressProject[],
 ): Promise<ActualTaskFactsPreview> {
   const result: ActualTaskFactsPreview = {
+    blockingIssues: [],
+    progressVersion: "",
     actualRowsTotal: actuals.length,
     actualRowsMatched: 0,
     actualRowsSkipped: 0,
@@ -577,37 +634,18 @@ async function previewActualTaskFacts(
     return result;
   }
 
-  const projectById = new Map(existingProjects.filter((project) => project.id).map((project) => [normalizeKey(project.id), project]));
-  const projectByCode = uniqueMap(existingProjects, (project) => normalizeKey(project.projectCode));
-  const projectByName = uniqueMap(existingProjects, (project) => normalizeKey(project.projectName));
-  const taskNoByName = await buildPreviewTaskNoByName(taskRules);
-
+  const version = createHash("sha256");
+  const resolve = await createProgressResolver(db, existingProjects, taskRules);
   for (const [index, record] of actuals.entries()) {
     const rowNumber = index + 2;
-    const recordKey = stringFieldAny(record, ["recordKey", "记录Key"]);
-    const projectId = stringFieldAny(record, ["项目ID", "系统项目ID", "系统 projectId", "projectId"]);
-    const projectName = stringFieldAny(record, ["项目名称", "projectName"]);
-    const recordKeyProjectCode = projectCodeFromRecordKey(recordKey);
-    const explicitProjectCode = stringFieldAny(record, ["业务项目编号", "项目编号", "项目编码", "projectCode"]);
-    const projectCode = recordKeyProjectCode || explicitProjectCode;
-    const taskName = stringFieldAny(record, ["taskName", "任务名称"]);
-    const taskNo =
-      taskNoFromRecordKey(recordKey) ||
-      numberFieldAny(record, ["taskNo", "taskId", "任务编号", "任务ID"]) ||
-      taskNoByName.get(normalizeKey(taskName));
-    const actualStartDate = dateFromValue(fieldAny(record, ["实际开始日期", "actualStartDate"]));
-    const actualFinishDate = dateFromValue(fieldAny(record, ["实际完成日期", "actualFinishDate"]));
-    const expectedFinishDate = dateFromValue(fieldAny(record, ["推进中任务预期完成时间", "预计完成日期", "expectedFinishDate"]));
-    const projectMatch = resolveActualProjectPreview({
-      projectById,
-      projectByCode,
-      projectByName,
-      recordKeyProjectCode,
-      projectId,
-      explicitProjectCode,
-      projectName,
-    });
-
+    const { projectMatch, projectId, projectName, projectCode, taskName, taskNo,
+      actualStartDate, actualFinishDate, expectedFinishDate, problem, current } = resolve(record);
+    version.update(JSON.stringify([projectMatch.project?.id, taskNo, current?.id, current?.updatedAt]));
+    if (problem) {
+      result.blockingIssues.push("实际进度第 " + rowNumber + " 行：" + problem);
+      result.actualRowsSkipped += 1;
+      continue;
+    }
     if (!projectMatch.project) {
       result.actualRowsSkipped += 1;
       result.unmatchedProjectRows += 1;
@@ -659,50 +697,92 @@ async function previewActualTaskFacts(
     result.actualRowsMatched += 1;
   }
 
+  result.progressVersion = version.digest("hex");
   return result;
 }
 
-function resolveActualProjectPreview({
-  projectById,
-  projectByCode,
-  projectByName,
-  recordKeyProjectCode,
-  projectId,
-  explicitProjectCode,
-  projectName,
-}: {
-  projectById: Map<string, ProgressProject>;
-  projectByCode: Map<string, ProgressProject>;
-  projectByName: Map<string, ProgressProject>;
-  recordKeyProjectCode: string;
-  projectId: string;
-  explicitProjectCode: string;
-  projectName: string;
-}) {
-  const byRecordKey = projectByCode.get(normalizeKey(recordKeyProjectCode));
-  if (byRecordKey) {
-    return { project: byRecordKey, reason: "recordKey 业务编号匹配", usedNameFallback: false };
-  }
+function validDate(value: string) {
+  const date = new Date(value + "T00:00:00Z");
+  return Number.isFinite(date.getTime()) && date.toISOString().slice(0, 10) === value;
+}
 
-  const byId = projectById.get(normalizeKey(projectId));
-  if (byId) {
-    return { project: byId, reason: "项目ID匹配", usedNameFallback: false };
-  }
+// Preview and apply use identical project, task and date checks, including hidden export columns.
+export async function createProgressResolver(
+  db: Pick<typeof prisma, "taskRule" | "projectTask">,
+  projects: ProgressProject[],
+  taskRules: Array<Record<string, unknown>>,
+) {
+  const byId = uniqueMap(projects, (p) => normalizeKey(p.id));
+  const byCode = uniqueMap(projects, (p) => normalizeKey(p.projectCode));
+  const byName = uniqueMap(projects, (p) => normalizeKey(p.projectName));
+  const taskNoByName = await buildPreviewTaskNoByName(db, taskRules);
+  const facts = await db.projectTask.findMany({
+    where: { projectId: { in: projects.map((p) => p.id).filter(Boolean) } },
+    select: { id: true, projectId: true, taskNo: true, actualStartDate: true, actualFinishDate: true, expectedFinishDate: true, updatedAt: true },
+  });
+  const byTask = new Map(facts.map((t) => [t.projectId + ":" + t.taskNo, t]));
+  const seen = new Map<ProgressProject, Set<number>>();
 
-  const byCode = projectByCode.get(normalizeKey(explicitProjectCode));
-  if (byCode) {
-    return { project: byCode, reason: "业务项目编号匹配", usedNameFallback: false };
-  }
-
-  const byName = projectByName.get(normalizeKey(projectName));
-  if (byName) {
-    return { project: byName, reason: "项目名称精确唯一匹配", usedNameFallback: true };
-  }
-
-  return {
-    project: null,
-    reason: projectName ? "项目名称未匹配到唯一项目" : "缺少项目ID、业务编号和项目名称",
-    usedNameFallback: false,
+  return (record: Record<string, unknown>) => {
+    const idKeys = [...PROJECT_ID_FIELDS, "系统 projectId", "projectId"];
+    const codeKeys = [...PROJECT_CODE_FIELDS, "projectCode"];
+    const disagree = (keys: string[]) => new Set(keys.map((k) => normalizeKey(record[k])).filter(Boolean)).size > 1;
+    const projectId = stringFieldAny(record, idKeys);
+    const projectName = stringFieldAny(record, ["项目名称", "projectName"]);
+    const explicitCode = stringFieldAny(record, codeKeys);
+    const taskId = stringFieldAny(record, ["项目任务ID", "projectTaskId"]);
+    const taskName = stringFieldAny(record, ["taskName", "任务名称"]);
+    const recordKey = stringFieldAny(record, ["recordKey", "记录Key"]);
+    // Legacy sheets also use this column for free-form notes.
+    const key = recordKey.match(/^(.+)-(\d+)$/);
+    const projectCode = explicitCode || key?.[1] || "";
+    const keyed = key ? byCode.get(normalizeKey(key[1])) ?? byId.get(normalizeKey(key[1])) : undefined;
+    const exact = projectId ? byId.get(normalizeKey(projectId)) : undefined;
+    const coded = explicitCode ? byCode.get(normalizeKey(explicitCode)) : undefined;
+    const named = byName.get(normalizeKey(projectName));
+    const project = exact ?? coded ?? keyed ?? named;
+    const usedNameFallback = !!project && !exact && !coded && !keyed;
+    const namedNo = taskNoByName.get(normalizeKey(taskName));
+    const numbers = ["taskNo", "taskId", "任务编号", "任务ID"]
+      .filter((field) => !isBlankValue(record[field])).map((field) => Number(record[field]));
+    if (key) numbers.push(Number(key[2]));
+    if (namedNo) numbers.push(namedNo);
+    const taskNo = numbers[0] || null;
+    const current = project?.id && taskNo ? byTask.get(project.id + ":" + taskNo) : undefined;
+    let problem = "";
+    if (disagree(idKeys) || disagree(codeKeys) || disagree(["recordKey", "记录Key"]) ||
+        disagree(["项目任务ID", "projectTaskId"]) || (projectId && exact !== project) || (explicitCode && coded !== project) || (key && keyed !== project) ||
+        (!project && (projectId || explicitCode || key)) ||
+        (project && projectName && normalizeKey(projectName) !== normalizeKey(project.projectName))) {
+      problem = "项目标识冲突或无法验证，请核对项目 ID、编号、名称与记录 Key " + recordKey +
+        "。当前项目 " + (project?.projectName || projectName || projectCode) + (keyed ? "，Key 对应 " + keyed.projectName : "");
+    } else if (numbers.some((n) => !Number.isInteger(n) || n !== taskNo || n < 1 || n > 31) ||
+        (taskId && normalizeKey(taskId) !== normalizeKey(current?.id))) {
+      problem = "任务标识冲突，请核对项目任务 ID、记录 Key、任务编号和任务名称（" + numbers.join(" / ") + "）。";
+    }
+    const readDate = (keys: string[]) => {
+      const value = fieldAny(record, keys);
+      const date = dateFromValue(value);
+      if (value !== undefined && !validDate(date)) problem ||= keys[0] + " 无效，请填写有效日期。";
+      return date;
+    };
+    const actualStartDate = readDate(["实际开始日期", "actualStartDate"]);
+    const actualFinishDate = readDate(["实际完成日期", "actualFinishDate"]);
+    const expectedFinishDate = readDate(["推进中任务预期完成时间", "预计完成日期", "expectedFinishDate"]);
+    const start = actualStartDate || current?.actualStartDate?.toISOString().slice(0, 10);
+    const finish = actualFinishDate || current?.actualFinishDate?.toISOString().slice(0, 10);
+    if ((actualStartDate || actualFinishDate) && start && finish && start > finish) {
+      problem ||= "实际完成日 " + finish + " 早于开始日 " + start + "，请核对。";
+    }
+    if (project && taskNo && (actualStartDate || actualFinishDate || expectedFinishDate)) {
+      const tasks = seen.get(project) ?? new Set<number>();
+      if (tasks.has(taskNo)) problem ||= "同一项目的任务 #" + taskNo + " 重复出现，请合并为一行。";
+      tasks.add(taskNo);
+      seen.set(project, tasks);
+    }
+    const projectMatch = { project, usedNameFallback, reason: "项目名称未匹配到唯一项目" };
+    return { projectId, projectCode, projectName, taskNo, taskName, projectMatch, current, problem,
+      actualStartDate, actualFinishDate, expectedFinishDate };
   };
 }
 
@@ -743,7 +823,7 @@ function chooseCanonicalProject(
     })[0];
 }
 
-async function buildPreviewTaskNoByName(taskRules: Array<Record<string, unknown>>) {
+async function buildPreviewTaskNoByName(db: Pick<typeof prisma, "taskRule">, taskRules: Array<Record<string, unknown>>) {
   const taskNoByName = new Map<string, number>();
 
   for (const record of taskRules) {
@@ -755,7 +835,7 @@ async function buildPreviewTaskNoByName(taskRules: Array<Record<string, unknown>
   }
 
   try {
-    const dbRules = await prisma.taskRule.findMany({
+    const dbRules = await db.taskRule.findMany({
       where: canonicalTaskRuleWhere(),
       select: { taskNo: true, taskName: true },
     });
@@ -795,18 +875,6 @@ function pushActualSample(samples: ActualTaskFactSample[], sample: ActualTaskFac
   }
 
   samples.push(sample);
-}
-
-function projectCodeFromRecordKey(recordKey: string) {
-  const match = recordKey.match(/^([^-]+)-\d+$/);
-  return match?.[1] ?? "";
-}
-
-function taskNoFromRecordKey(recordKey: string) {
-  const match = recordKey.match(/-(\d+)$/);
-  if (!match) return null;
-  const value = Number(match[1]);
-  return Number.isInteger(value) ? value : null;
 }
 
 function isRemovedFromSchedule(project: Pick<ExistingProject, "status" | "currentStage">) {

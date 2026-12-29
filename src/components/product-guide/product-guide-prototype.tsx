@@ -82,6 +82,7 @@ type PrototypeTask = {
   expectedFinish: string;
   actualStart?: string;
   actualFinish?: string;
+  inferredFinish?: string;
   status: string;
   risk: RiskLevel;
   ddl: string;
@@ -1119,6 +1120,7 @@ function quickTaskActionDisabledReason(action: QuickTaskAction, draft: TaskOpera
   if (isCancelledStatus(task.status) || task.status.includes("停用")) return "当前任务不可操作。";
   if (action !== "note" && (isDoneStatus(task.status) || task.actualFinish)) return "该任务已完成。";
   if (action === "expected-finish" && !draft.expectedFinishDate) return "请先填写预计完成日期。";
+  if (action === "submit-review" && isBlockedStatus(task.status)) return "请先解除阻塞，再送审。";
   if (action === "block" && !draft.blockReason.trim()) return "请先填写阻塞原因。";
   if (action === "submit-review" && !draft.submittedAt) return "请先填写送审日期。";
   if (action === "submit-review" && !draft.reviewTarget.trim()) return "请先填写送审对象。";
@@ -1276,6 +1278,9 @@ function applyTaskFactExchangeToScheduleRows(rows: ScheduleTaskRow[], exchange: 
     }
 
     if (eventType === "task_note_updated") return updated;
+    if (eventType === "task_expected_finish_updated" && /阻塞|暂停|送审|取消|已完成/.test(row.taskStatus)) {
+      return { ...updated, expectedFinishDate: textOrUndefined(payload.expectedFinishDate) ?? row.expectedFinishDate };
+    }
 
     const statuses: Record<string, string> = {
       task_expected_finish_updated: "进行中",
@@ -1370,7 +1375,7 @@ function buildProjectsFromScheduleData(data: ProductGuidePrototypeScheduleData):
 
 function scheduleTaskToPrototypeTask(row: ScheduleTaskRow, owners: { productOwner: string; artOwner: string }): PrototypeTask {
   const actualStart = textOrUndefined(row.actualStartDate);
-  const actualFinish = textOrUndefined(row.actualFinishDate) ?? textOrUndefined(row.inferredCompletionDate);
+  const actualFinish = textOrUndefined(row.actualFinishDate);
   const plannedStart = textOrDash(row.plannedStartDate || row.originalLatestStartDate);
   const calculatedStart = textOrDash(row.calculatedStartDate || row.progressForecastStartDate || row.latestStartDate || row.plannedStartDate);
   const plannedFinish = textOrDash(row.plannedFinishDate || row.currentDdlDate);
@@ -1400,6 +1405,7 @@ function scheduleTaskToPrototypeTask(row: ScheduleTaskRow, owners: { productOwne
     expectedFinish,
     actualStart,
     actualFinish,
+    inferredFinish: textOrUndefined(row.inferredCompletionDate),
     status: row.taskStatus || row.impactStatus || row.inferredCompletedLabel || "待同步",
     risk,
     ddl,
@@ -1809,7 +1815,7 @@ function isPausedStatus(status: string) {
 function isStartedStatus(task: PrototypeTask) {
   if (task.actualStart) return true;
   if (task.status.includes("未开始") || task.status.includes("待确认") || task.status.includes("待同步")) return false;
-  return task.status.includes("进行中") || task.status.includes("送审") || task.status.includes("阻塞") || task.status.includes("暂停");
+  return task.status.includes("正在推进") || task.status.includes("进行中") || task.status.includes("送审") || task.status.includes("阻塞") || task.status.includes("暂停");
 }
 
 function parseMissingPredecessors(value?: unknown) {
@@ -4158,7 +4164,12 @@ function ProjectDetailPage({ project, setActivePage, onOpenTask }: { project: Pr
                   <div><StatusPill status={task.status} risk={task.risk} /></div>
                   <div className="text-slate-600">{task.plannedFinish}</div>
                   <div className="text-slate-600">{task.expectedFinish}</div>
-                  <div className="text-slate-600">{task.actualFinish ?? "-"}</div>
+                  <div className="text-slate-600">
+                    {task.actualFinish ?? "未填"}
+                    {!task.actualFinish && task.inferredFinish ? (
+                      <div className="text-xs text-amber-700">排期推断 {task.inferredFinish}，待核实</div>
+                    ) : null}
+                  </div>
                   <div className="text-slate-600">{task.ddl}</div>
                   <div className={clsx("font-medium", task.risk === "risk" || task.risk === "delay" ? "text-amber-700" : "text-slate-600")}>{task.delayLine}</div>
                   <div className="truncate text-slate-600">{task.reason}</div>

@@ -1634,6 +1634,7 @@ function displayTaskDetailValue(value: string | number | null) {
 }
 
 type PlanningTableDraft = {
+  projectStartDate?: string;
   reason?: string;
   rowId: string;
   projectId?: string;
@@ -1746,6 +1747,14 @@ function PlanningTableView({
                   {monthLabelFromDateString(row.plannedLaunchDate) ?? "待定"}
                 </td>
                 <td className="border-b border-slate-100 px-3 py-2">
+                  <div className="text-xs font-medium text-slate-600">启动日期（必填）</div>
+                  <PlanningTableInput
+                    ariaLabel={(row.name || "新项目") + " 启动日期"}
+                    type="date"
+                    value={row.projectStartDate ?? ""}
+                    onChange={(value) => updateNewRow(row.rowId, { projectStartDate: value })}
+                  />
+                  <div className="mt-1 text-xs text-slate-600">计划上线</div>
                   <PlanningTableInput
                     ariaLabel={`${row.name || "新项目"} 计划上线`}
                     type="date"
@@ -1932,6 +1941,10 @@ function PlanningTableView({
     const licensorName = row.licensorName.trim();
     const ipName = row.ipName.trim();
     const plannedLaunchDate = row.plannedLaunchDate.trim();
+    if (!row.projectStartDate) {
+      onNotify("请填写项目启动日期，排期需要此日期。", "warning");
+      return;
+    }
 
     if (!name) {
       onNotify("请先填写项目名称。", "warning");
@@ -1960,6 +1973,7 @@ function PlanningTableView({
         headers: { "Content-Type": "application/json" },
         body: JSON.stringify({
           projectName: name,
+          projectStartDate: row.projectStartDate,
           licensorName,
           ipName,
           plannedLaunchDate,

@@ -160,6 +160,8 @@ export async function ingestProjectTaskFactEventWithTx(
   tx: Prisma.TransactionClient,
   event: ProjectTaskFactEvent,
 ): Promise<IngestResult> {
+  // Serialize read/modify/write for a single task, including its first event.
+  await tx.$queryRaw`SELECT id FROM "Project" WHERE id = ${event.projectId} FOR UPDATE`;
   const existingEvent = await tx.projectTaskFactEventLog.findUnique({
     where: { eventId: event.eventId },
     select: {
@@ -326,9 +328,21 @@ function buildProjectTaskPatch(event: ProjectTaskFactEvent, task: TaskRow) {
   };
   let defaultNote: string | undefined;
 
+  const dateCorrection = event.eventType === "task_started" || event.eventType === "task_expected_finish_updated";
+  const finished = !!task.actualFinishDate || task.status === "已完成";
+  const protectedStatus = finished ? "已完成" : task.isBlocked ? "阻塞" :
+    ["阻塞", "暂停", "送审中", "已送审", "取消"].includes(task.status) ? task.status : undefined;
+
+  if (finished && !dateCorrection && event.eventType !== "task_completed" && event.eventType !== "task_note_updated") {
+    return failedPatch("已完成任务不能直接改变执行状态，请先核对完成记录。");
+  }
+  if ((task.isBlocked || task.status === "阻塞") && ["task_paused", "task_resumed", "task_submitted_for_review"].includes(event.eventType)) {
+    return failedPatch("请先解除阻塞，再改变执行状态。");
+  }
+
   if (event.eventType === "task_started") {
     const actualStartDate = requiredDate(payload.actualStartDate, "actualStartDate");
-    data.status = "进行中";
+    data.status = protectedStatus ?? "进行中";
     data.actualStartDate = actualStartDate;
     data.progressNote = note ?? task.progressNote;
     defaultNote = note;
@@ -336,7 +350,7 @@ function buildProjectTaskPatch(event: ProjectTaskFactEvent, task: TaskRow) {
 
   if (event.eventType === "task_expected_finish_updated") {
     const expectedFinishDate = requiredDate(payload.expectedFinishDate, "expectedFinishDate");
-    data.status = statusValue(payload.status, "进行中");
+    data.status = protectedStatus ?? "进行中";
     data.expectedFinishDate = expectedFinishDate;
     data.progressNote = note ?? task.progressNote;
     defaultNote = note;
@@ -360,7 +374,7 @@ function buildProjectTaskPatch(event: ProjectTaskFactEvent, task: TaskRow) {
     data.blockReason = null;
     data.progressNote = note ?? task.progressNote;
 
-    if (actualStartDate && !task.actualStartDate) {
+    if (actualStartDate && (!task.actualStartDate || event.sourceModule === "manual-excel")) {
       data.actualStartDate = actualStartDate;
     }
 
@@ -443,7 +457,7 @@ function buildProjectTaskPatch(event: ProjectTaskFactEvent, task: TaskRow) {
       if (!allowedStatuses.has(status)) {
         return failedPatch(`任务状态不在允许范围内：${status}`);
       }
-      data.status = status;
+      data.status = protectedStatus ?? status;
     }
 
     if (note) {
@@ -451,6 +465,14 @@ function buildProjectTaskPatch(event: ProjectTaskFactEvent, task: TaskRow) {
     }
 
     defaultNote = note;
+  }
+
+  if (data.actualStartDate || data.actualFinishDate) {
+    const start = data.actualStartDate instanceof Date ? data.actualStartDate : task.actualStartDate;
+    const finish = data.actualFinishDate instanceof Date ? data.actualFinishDate : task.actualFinishDate;
+    if (start && finish && start.toISOString().slice(0, 10) > finish.toISOString().slice(0, 10)) {
+      return failedPatch("实际完成日期不能早于实际开始日期，请核对后再提交。");
+    }
   }
 
   return {

@@ -1,4 +1,6 @@
 import type { Prisma } from "@prisma/client";
+import { officialScheduleRunTypes } from "@/lib/schedule-engine/official-runs";
+import { excludeScheduleSimulationProjectsWhere } from "@/lib/schedule-simulation";
 import { prisma } from "@/lib/db/prisma";
 import { displayTaskStatus, milestoneByTaskNo } from "@/lib/schedule-domain";
 import type {
@@ -8,126 +10,155 @@ import type {
 } from "@/lib/schedule-engine/port";
 
 export async function persistScheduleAnalysis(scheduleRunId: string, payload: ScheduleEnginePayload) {
-  await prisma.$transaction(async (tx) => {
-    const projectIds = payload.projects.map((project) => project.projectId);
+  await prisma.$transaction((tx) => persistScheduleAnalysisWithTx(tx, scheduleRunId, payload));
+}
 
-    await tx.scheduleProjectResult.deleteMany({ where: { scheduleRunId } });
-    await tx.scheduleTaskResult.deleteMany({ where: { scheduleRunId } });
-    await tx.taskCard.deleteMany({
-      where: {
-        OR: [
-          { lastRenderedFromRunId: scheduleRunId },
-          projectIds.length > 0
-            ? {
-                cardType: "项目任务卡",
-                entityType: "project_task",
-                projectId: { in: projectIds },
-              }
-            : undefined,
-        ].filter(isDefined),
-      },
+export async function persistScheduleAnalysisWithTx(tx: Prisma.TransactionClient, scheduleRunId: string, payload: ScheduleEnginePayload) {
+  const run = await tx.scheduleRun.findUniqueOrThrow({ where: { id: scheduleRunId }, select: { runType: true } });
+  if (officialScheduleRunTypes.some((type) => type === run.runType)) {
+    const expected = await tx.project.findMany({
+      where: excludeScheduleSimulationProjectsWhere(),
+      select: { id: true, projectName: true, projectStartDate: true },
     });
-    await tx.alert.deleteMany({ where: { createdFromRunId: scheduleRunId } });
+    assertFullScheduleCoverage(payload, expected);
+  }
+  const projectIds = payload.projects.map((project) => project.projectId);
 
-    if (payload.projects.length > 0) {
-      await tx.scheduleProjectResult.createMany({
-        data: payload.projects.map((project) => {
-          const currentTask = pickCurrentTask(payload.futureRows, project.projectId);
-          const riskLevel = toProjectRiskLevel(project);
+  await tx.scheduleProjectResult.deleteMany({ where: { scheduleRunId } });
+  await tx.scheduleTaskResult.deleteMany({ where: { scheduleRunId } });
+  await tx.taskCard.deleteMany({
+    where: {
+      OR: [
+        { lastRenderedFromRunId: scheduleRunId },
+        projectIds.length > 0
+          ? {
+              cardType: "项目任务卡",
+              entityType: "project_task",
+              projectId: { in: projectIds },
+            }
+          : undefined,
+      ].filter(isDefined),
+    },
+  });
+  await tx.alert.deleteMany({ where: { createdFromRunId: scheduleRunId } });
 
-          return {
-            scheduleRunId,
-            projectId: project.projectId,
-            plannedLaunchDate: toDate(project.plannedLaunchDate),
-            forecastLaunchDate: toNullableDate(project.projectedLaunchDate),
-            delayDays: Number(project.launchDeltaDays || 0),
-            riskLevel,
-            currentStage: project.status || null,
-            currentTaskId: currentTask?.recordKey || null,
-            currentTaskName: currentTask?.taskName || null,
-            riskMessage: projectRiskMessage(project, riskLevel),
-            projectProgressPercent: projectProgressPercent(payload.rows, project.projectId),
-            blockedTaskCount: payload.futureRows.filter((row) => row.projectId === project.projectId && row.isBlockingLaunch).length,
-            rawResult: toJson(project),
-          };
-        }),
-      });
-    }
-
-    if (payload.rows.length > 0) {
-      await tx.scheduleTaskResult.createMany({
-        data: payload.rows.map((row) => ({
-          scheduleRunId,
-          projectId: row.projectId,
-          projectTaskId: row.recordKey,
-          taskNo: Number(row.taskId),
-          taskName: row.taskName,
-          milestoneType: milestoneByTaskNo(row.taskId),
-          plannedStartDate: toNullableDate(row.plannedStartDate),
-          plannedFinishDate: toNullableDate(row.plannedFinishDate),
-          forecastStartDate: toNullableDate(row.forecastStartDate),
-          forecastFinishDate: toNullableDate(row.forecastFinishDate),
-          expectedFinishDate: toNullableDate(row.expectedFinishDate),
-          taskActionType: row.taskStatus || null,
-          displayStatus: displayTaskStatus(row.taskStatus),
-          delayDays: Number(row.planDeltaDays || 0),
-          remainingSafeDays: Number(row.warningWindowDays || 0),
-          blockingPredecessorNames: row.missingActualPredecessorIds
-            ? toJson([row.missingActualPredecessorIds])
-            : undefined,
-          riskLevel: toTaskRiskLevel(row),
-          riskMessage: taskRiskMessage(row),
-          rawResult: toJson(row),
-        })),
-      });
-    }
-
-    const cards = payload.futureRows
-      .filter((row) => row.forecastFinishDate || row.plannedFinishDate)
-      .map((row, index) => ({
-        id: `${scheduleRunId}-${row.recordKey}`,
-        cardType: "项目任务卡",
-        entityType: "project_task",
-        entityId: row.recordKey,
-        projectId: row.projectId,
-        title: row.projectName,
-        subtitle: row.taskName,
-        visualStatus: toVisualStatus(row),
-        riskLevel: toTaskRiskLevel(row),
-        laneType: "month_milestone",
-        laneKey: `${monthLabel(row.forecastFinishDate || row.plannedFinishDate)}:${milestoneByTaskNo(row.taskId)}`,
-        sortOrder: index,
-        draggable: true,
-        lastRenderedFromRunId: scheduleRunId,
-      }));
-
-    if (cards.length > 0) {
-      await tx.taskCard.createMany({ data: cards });
-    }
-
-    const alerts = payload.projects
-      .map((project) => {
+  if (payload.projects.length > 0) {
+    await tx.scheduleProjectResult.createMany({
+      data: payload.projects.map((project) => {
+        const currentTask = pickCurrentTask(payload.futureRows, project.projectId);
         const riskLevel = toProjectRiskLevel(project);
-        if (riskLevel !== "延期风险" && riskLevel !== "必然延期") return null;
 
         return {
-          alertType: riskLevel,
-          severity: riskLevel === "必然延期" ? "紧急" : "重要",
+          scheduleRunId,
           projectId: project.projectId,
-          title: `${project.projectName}：${riskLevel}`,
-          message: projectRiskMessage(project, riskLevel),
-          triggerRule: "schedule_analysis",
-          triggerValue: toJson(project),
-          status: "未处理",
-          createdFromRunId: scheduleRunId,
+          plannedLaunchDate: toDate(project.plannedLaunchDate),
+          forecastLaunchDate: toNullableDate(project.projectedLaunchDate),
+          delayDays: Number(project.launchDeltaDays || 0),
+          riskLevel,
+          currentStage: project.status || null,
+          currentTaskId: currentTask?.recordKey || null,
+          currentTaskName: currentTask?.taskName || null,
+          riskMessage: projectRiskMessage(project, riskLevel),
+          projectProgressPercent: projectProgressPercent(payload.rows, project.projectId),
+          blockedTaskCount: payload.futureRows.filter((row) => row.projectId === project.projectId && row.isBlockingLaunch).length,
+          rawResult: toJson(project),
         };
-      })
-      .filter((alert) => alert !== null);
+      }),
+    });
+  }
 
-    if (alerts.length > 0) {
-      await tx.alert.createMany({ data: alerts });
-    }
-  });
+  if (payload.rows.length > 0) {
+    await tx.scheduleTaskResult.createMany({
+      data: payload.rows.map((row) => ({
+        scheduleRunId,
+        projectId: row.projectId,
+        projectTaskId: row.recordKey,
+        taskNo: Number(row.taskId),
+        taskName: row.taskName,
+        milestoneType: milestoneByTaskNo(row.taskId),
+        plannedStartDate: toNullableDate(row.plannedStartDate),
+        plannedFinishDate: toNullableDate(row.plannedFinishDate),
+        forecastStartDate: toNullableDate(row.forecastStartDate),
+        forecastFinishDate: toNullableDate(row.forecastFinishDate),
+        expectedFinishDate: toNullableDate(row.expectedFinishDate),
+        taskActionType: row.taskStatus || null,
+        displayStatus: displayTaskStatus(row.taskStatus),
+        delayDays: Number(row.planDeltaDays || 0),
+        remainingSafeDays: Number(row.warningWindowDays || 0),
+        blockingPredecessorNames: row.missingActualPredecessorIds
+          ? toJson([row.missingActualPredecessorIds])
+          : undefined,
+        riskLevel: toTaskRiskLevel(row),
+        riskMessage: taskRiskMessage(row),
+        rawResult: toJson(row),
+      })),
+    });
+  }
+
+  const cards = payload.futureRows
+    .filter((row) => row.forecastFinishDate || row.plannedFinishDate)
+    .map((row, index) => ({
+      id: `${scheduleRunId}-${row.recordKey}`,
+      cardType: "项目任务卡",
+      entityType: "project_task",
+      entityId: row.recordKey,
+      projectId: row.projectId,
+      title: row.projectName,
+      subtitle: row.taskName,
+      visualStatus: toVisualStatus(row),
+      riskLevel: toTaskRiskLevel(row),
+      laneType: "month_milestone",
+      laneKey: `${monthLabel(row.forecastFinishDate || row.plannedFinishDate)}:${milestoneByTaskNo(row.taskId)}`,
+      sortOrder: index,
+      draggable: true,
+      lastRenderedFromRunId: scheduleRunId,
+    }));
+
+  if (cards.length > 0) {
+    await tx.taskCard.createMany({ data: cards });
+  }
+
+  const alerts = payload.projects
+    .map((project) => {
+      const riskLevel = toProjectRiskLevel(project);
+      if (riskLevel !== "延期风险" && riskLevel !== "必然延期") return null;
+
+      return {
+        alertType: riskLevel,
+        severity: riskLevel === "必然延期" ? "紧急" : "重要",
+        projectId: project.projectId,
+        title: `${project.projectName}：${riskLevel}`,
+        message: projectRiskMessage(project, riskLevel),
+        triggerRule: "schedule_analysis",
+        triggerValue: toJson(project),
+        status: "未处理",
+        createdFromRunId: scheduleRunId,
+      };
+    })
+    .filter((alert) => alert !== null);
+
+  if (alerts.length > 0) {
+    await tx.alert.createMany({ data: alerts });
+  }
+}
+
+// Validate the scope before replacing any cards. Simulations have their own scope.
+export function assertFullScheduleCoverage(
+  payload: ScheduleEnginePayload,
+  expected: Array<{ id: string; projectName: string; projectStartDate: Date | null }>,
+) {
+  const projectIds = new Set(payload.projects.map((row) => row.projectId));
+  const taskProjects = new Set(payload.rows.map((row) => row.projectId));
+  const missing = expected.filter((p) => !p.projectStartDate || !projectIds.has(p.id) || !taskProjects.has(p.id));
+  const warnings = payload.warnings;
+  const errors = warnings && typeof warnings === "object" && "errors" in warnings ? warnings.errors : undefined;
+  if (missing.length || projectIds.size !== expected.length || payload.projectCount !== expected.length ||
+      payload.projects.length !== expected.length || taskProjects.size !== expected.length ||
+      (Array.isArray(errors) && errors.length)) {
+    const examples = missing.slice(0, 5).map((p) => p.projectName + (p.projectStartDate ? "" : "（缺启动日期）")).join("、");
+    throw new Error("排期不完整，未发布本次结果。应排 " + expected.length + " 个项目，缺少 " + missing.length +
+      " 个。" + (examples ? "请核对 " + examples + "。" : "请核对测算范围和项目错误。") + "修正后请重新全量测算。");
+  }
 }
 
 function pickCurrentTask(rows: ScheduleEngineTaskResult[], projectId: string) {
