@@ -12,6 +12,8 @@ export async function GET(request: Request) {
   const limitValue = Number.parseInt(searchParams.get("limit") ?? "50", 10);
   const events = await getModelingProductGuideEvents({
     projectId: searchParams.get("projectId"),
+    projectIds: searchParams.getAll("project"),
+    cursor: searchParams.get("cursor"),
     eventType: searchParams.get("eventType"),
     status: searchParams.get("status"),
     limit: Number.isFinite(limitValue) ? limitValue : 50,

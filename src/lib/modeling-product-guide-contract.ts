@@ -2,6 +2,8 @@ import "server-only";
 
 import { randomUUID } from "node:crypto";
 import type { Prisma } from "@prisma/client";
+import { officialScheduleRunWhere } from "@/lib/schedule-engine/official-runs";
+import { excludeScheduleSimulationProjectsWhere } from "@/lib/schedule-simulation";
 import { prisma } from "@/lib/db/prisma";
 import { buildModelingTodosFromTasks } from "@/lib/modeling-todos";
 import { createModelingProductGuideEvent } from "@/lib/modeling-product-guide-events";
@@ -64,7 +66,7 @@ export class ModelingContractError extends Error {
 
 export async function submitModelingStyleSubmission(payload: Record<string, unknown>, actor: ContractActor = {}) {
   const projectId = requiredText(payload.projectId, "缺少项目。");
-  const submittedByName = optionalText(payload.submittedByName) ?? actor.name ?? "产品组工作指引";
+  const submittedByName = actor.name ?? optionalText(payload.submittedByName) ?? "产品组工作指引";
   const sourceRequestId = optionalText(payload.sourceRequestId);
   const styleSubmissionBatchId = optionalText(payload.styleSubmissionBatchId) ?? optionalText(payload.submissionBatchId) ?? sourceRequestId ?? randomUUID();
   const requestedStyleSubmissionVersion = optionalPositiveInt(payload.styleSubmissionVersion) ?? optionalPositiveInt(payload.submissionVersion);
@@ -82,29 +84,43 @@ export async function submitModelingStyleSubmission(payload: Record<string, unkn
 
   const project = await prisma.project.findUnique({
     where: { id: projectId },
-    select: { id: true, projectName: true, projectCode: true },
+    select: { id: true, projectName: true, projectCode: true, styleCount: true },
   });
 
   if (!project) {
     throw new ModelingContractError("找不到对应项目。", 404);
   }
 
-  const projectTasks = await prisma.projectTask.findMany({
-    where: { projectId, taskNo: { in: [7, 10] } },
-    select: { id: true, taskNo: true, taskName: true },
-  });
-  const targets = resolveStyleTargets({
-    projectTasks,
-    styles,
-    topLevelProjectTaskId: optionalText(payload.projectTaskId),
-    topLevelTaskNo: optionalInt(payload.taskNo),
-    firstStyleProjectTaskId: optionalText(payload.firstStyleProjectTaskId) ?? optionalText(payload.task7ProjectTaskId),
-    remainingStylesProjectTaskId: optionalText(payload.remainingStylesProjectTaskId) ?? optionalText(payload.task10ProjectTaskId),
-  });
-
   const now = new Date();
 
   return prisma.$transaction(async (tx) => {
+    await tx.$queryRaw`SELECT id FROM "Project" WHERE id = ${projectId} FOR UPDATE`;
+    const projectTasks = await tx.projectTask.findMany({
+      where: { projectId, taskNo: { in: [7, 10] } },
+      select: { id: true, taskNo: true, taskName: true },
+    });
+    // New projects can have scheduled nodes before their first progress fact.
+    // Only hydrate a target that appears in the current published schedule.
+    for (const taskNo of new Set(styles.map((s) => s.isFirstModelingStyle ? 7 : 10))) {
+      if (projectTasks.some((row) => row.taskNo === taskNo)) continue;
+      const run = await tx.scheduleRun.findFirst({ where: officialScheduleRunWhere(), orderBy: { calculatedAt: "desc" } });
+      if (!run) continue;
+      const node = await tx.scheduleTaskResult.findFirst({ where: { projectId, taskNo, scheduleRunId: run.id } });
+      if (!node || node.projectTaskId !== projectId + "-" + taskNo) continue;
+      projectTasks.push(await tx.projectTask.create({
+        data: { id: node.projectTaskId, projectId, taskNo, taskName: node.taskName, milestoneType: node.milestoneType },
+        select: { id: true, taskNo: true, taskName: true },
+      }));
+    }
+    const targets = resolveStyleTargets({
+      projectTasks,
+      styles,
+      topLevelProjectTaskId: optionalText(payload.projectTaskId),
+      topLevelTaskNo: optionalInt(payload.taskNo),
+      firstStyleProjectTaskId: optionalText(payload.firstStyleProjectTaskId) ?? optionalText(payload.task7ProjectTaskId),
+      remainingStylesProjectTaskId: optionalText(payload.remainingStylesProjectTaskId) ?? optionalText(payload.task10ProjectTaskId),
+    });
+
     const resultStyles = [];
     const touchedProjectTaskIds = new Set<string>();
     const existingBatchTask = await tx.modelingTask.findFirst({
@@ -210,6 +226,24 @@ export async function submitModelingStyleSubmission(payload: Record<string, unkn
       });
     }
 
+    if (Object.hasOwn(payload, "countNote")) {
+      const countNote = optionalText(payload.countNote)?.slice(0, 500) ?? "";
+      const requestId = "style-batch:" + projectId + ":" + styleSubmissionBatchId;
+      if (await tx.guideTaskEntry.findUnique({ where: { requestId } })) throw new ModelingContractError("本版已提交，请刷新核对。", 409);
+      await tx.guideTaskEntry.create({ data: {
+        requestId, projectId, taskNo: 7, kind: "series", authorId: actor.id ?? "system", authorName: submittedByName,
+        body: { version: styleSubmissionVersion, plan: project.styleCount, countNote, required: styles.filter((s) => s.isRequired).length,
+          styles: JSON.parse(JSON.stringify(styles)) },
+      } });
+      const returned = optionalText(payload.returnedEvent);
+      if (returned) {
+        const result = await tx.modelingProductGuideEvent.updateMany({
+          where: { id: returned, projectId, status: "pending", eventType: "style_list_returned" },
+          data: { status: "consumed", consumedAt: now },
+        });
+        if (result.count !== 1) throw new ModelingContractError("退回记录已变化，请刷新后核对。", 409);
+      }
+    }
     for (const projectTaskId of touchedProjectTaskIds) {
       await refreshProjectModelingProgress(tx, projectId, projectTaskId);
     }
@@ -954,15 +988,17 @@ export async function cancelModelingStyle(payload: Record<string, unknown>, acto
 export async function reopenApprovedModelingStyle(payload: Record<string, unknown>, actor: ContractActor = {}) {
   const modelingTaskId = requiredText(payload.modelingTaskId, "缺少建模款式任务。");
   const reopenReason = optionalText(payload.reopenReason) ?? optionalText(payload.reason);
-  const operatorName = optionalText(payload.operatorName) ?? actor.name ?? "建模排期";
-  const operatorId = optionalText(payload.operatorId) ?? actor.id ?? null;
+  const operatorName = actor.name ?? "建模排期";
+  const operatorId = actor.id ?? null;
+  const repair = payload.action === "repair";
   const now = new Date();
 
-  if (!reopenReason) {
-    throw new ModelingContractError("已通过款式重开必须填写原因。");
+  if (!reopenReason || reopenReason.length > 1000) {
+    throw new ModelingContractError("请填写返修原因（不超过 1000 字）。");
   }
 
   return prisma.$transaction(async (tx) => {
+    await tx.$queryRaw`SELECT id FROM "ModelingTask" WHERE id = ${modelingTaskId} FOR UPDATE`;
     const task = await tx.modelingTask.findUnique({
       where: { id: modelingTaskId },
       select: {
@@ -977,12 +1013,24 @@ export async function reopenApprovedModelingStyle(payload: Record<string, unknow
         modelerId: true,
         activeWorkStartedAt: true,
         reviewRound: true,
+        updatedAt: true,
+        actualFinishDate: true,
+        internalApprovedDate: true,
+        copyrightApprovedDate: true,
+        actualWorkdays: true,
       },
     });
 
     if (!task) {
       throw new ModelingContractError("找不到对应建模款式任务。", 404);
     }
+
+    if (repair && (task.updatedAt.toISOString() !== payload.version || task.projectId !== payload.projectId)) {
+      throw new ModelingContractError("款式资料已变化，请刷新后再试。", 409);
+    }
+    if (repair && !await tx.project.findFirst({
+      where: { id: task.projectId, ...excludeScheduleSimulationProjectsWhere() }, select: { id: true },
+    })) throw new ModelingContractError("项目已移出，无法登记返修。", 409);
 
     const payloadProjectId = optionalText(payload.projectId);
     const payloadProjectTaskId = optionalText(payload.projectTaskId);
@@ -1006,7 +1054,7 @@ export async function reopenApprovedModelingStyle(payload: Record<string, unknow
     });
     const roundNo = Math.max(task.reviewRound ?? 0, latestFeedback?.roundNo ?? 0) + 1;
     const data: Prisma.ModelingTaskUpdateInput = {
-      status: "排队中",
+      status: repair ? "修改中" : "排队中",
       actualFinishDate: null,
       internalApprovedDate: null,
       copyrightApprovedDate: null,
@@ -1034,6 +1082,16 @@ export async function reopenApprovedModelingStyle(payload: Record<string, unknow
         feedbackByName: operatorName,
         feedbackAt: now,
         content: reopenReason,
+        submissionSnapshot: {
+          content: "上版完成 " + (formatDate(task.actualFinishDate) ?? "未记录") + " · 内部通过 " +
+            (formatDate(task.internalApprovedDate) ?? "未记录") + " · 版权通过 " +
+            (formatDate(task.copyrightApprovedDate) ?? "未记录"),
+          previousStatus: task.status, previousRound: task.reviewRound, actualWorkdays: task.actualWorkdays,
+          actualFinishDate: task.actualFinishDate?.toISOString() ?? null,
+          internalApprovedDate: task.internalApprovedDate?.toISOString() ?? null,
+          copyrightApprovedDate: task.copyrightApprovedDate?.toISOString() ?? null,
+          repair,
+        },
         status: "待处理",
       },
     });

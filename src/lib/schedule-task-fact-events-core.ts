@@ -201,6 +201,18 @@ export async function ingestProjectTaskFactEventWithTx(
     return task;
   }
 
+  if (event.sourceModule === "product-guide" && event.eventType === "task_submitted_for_review"
+    && Object.hasOwn(event.payload, "previousReview")) {
+    const previous = await tx.projectTaskFactEventLog.findFirst({
+      where: { projectId: event.projectId, taskNo: event.taskNo, eventType: event.eventType, processingStatus: "processed" },
+      orderBy: [{ createdAt: "desc" }, { id: "desc" }], select: { id: true },
+    });
+    if ((previous?.id ?? "") !== event.payload.previousReview || task.row.status === "暂停" ||
+      (previous && ["已送审", "送审中"].includes(task.row.status) &&
+        !await tx.guideTaskEntry.findUnique({ where: { requestId: "reply:" + previous.id } }))) {
+      return createFailedEventLog(tx, event, "送审版本已变化或尚未反馈，请刷新核对。", 409, task.row.id);
+    }
+  }
   const taskPatch = buildProjectTaskPatch(event, task.row);
   if (!taskPatch.ok) {
     return createFailedEventLog(tx, event, taskPatch.message, taskPatch.status, task.row.id);

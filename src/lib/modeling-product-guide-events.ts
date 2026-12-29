@@ -70,6 +70,8 @@ export async function getModelingProductGuideEvents(filters: {
   eventType?: string | null;
   status?: string | null;
   limit?: number | null;
+  projectIds?: string[];
+  cursor?: string | null;
 }) {
   const hasEventTypeFilter = Boolean(filters.eventType?.trim());
   const eventType = normalizeProductGuideEventType(filters.eventType);
@@ -80,11 +82,13 @@ export async function getModelingProductGuideEvents(filters: {
   const limit = Math.min(Math.max(Math.trunc(filters.limit ?? 50), 1), 200);
   const events = await prisma.modelingProductGuideEvent.findMany({
     where: {
+      ...(filters.projectIds?.length ? { projectId: { in: filters.projectIds } } : {}),
       ...(filters.projectId ? { projectId: filters.projectId } : {}),
       ...(eventType ? { eventType } : {}),
       ...(filters.status ? { status: filters.status } : {}),
     },
-    orderBy: [{ createdAt: "desc" }],
+    orderBy: [{ createdAt: "desc" }, { id: "desc" }],
+    ...(filters.cursor ? { cursor: { id: filters.cursor }, skip: 1 } : {}),
     take: limit,
     select: productGuideEventSelect,
   });

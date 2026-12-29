@@ -79,6 +79,9 @@ export type ProductGuideProjectMaster = {
   productType?: string;
   productLine?: string;
   projectTeamName?: string;
+  plannedStyles?: number;
+  productAccount?: string;
+  artAccount?: string;
   projectOwnerName?: string;
   artOwnerName?: string;
 };
@@ -135,6 +138,33 @@ export async function getProductGuidePrototypeData() {
   const enrichedData = await withProjectMasterRows(baseData);
 
   const data = await withModelingRows(enrichedData);
+  const ids = [...new Set(data.scheduleTasks.map((row) => row.projectId))];
+  const [facts, people, reviews] = await Promise.all([
+    prisma.projectTask.findMany({
+      where: { projectId: { in: ids } },
+      select: { projectId: true, taskNo: true, ownerId: true, blockReason: true, progressNote: true },
+    }),
+    prisma.user.findMany({ select: { id: true, name: true } }),
+    prisma.projectTaskFactEventLog.findMany({
+      where: { projectId: { in: ids }, processingStatus: "processed", eventType: "task_submitted_for_review" },
+      orderBy: [{ createdAt: "desc" }, { id: "desc" }], distinct: ["projectId", "taskNo"],
+      select: { id: true, projectId: true, taskNo: true, payload: true },
+    }),
+  ]);
+  const person = new Map(people.map((u) => [u.id, u.name]));
+  const key = (row: { projectId: string; taskNo: number }) => row.projectId + ":" + row.taskNo;
+  const byTask = new Map(facts.map((f) => [key(f), f]));
+  const replies = await prisma.guideTaskEntry.findMany({
+    where: { kind: "feedback", requestId: { in: reviews.map((r) => "reply:" + r.id) } },
+    select: { requestId: true, body: true },
+  });
+  const outcomes = new Map(replies.map(({requestId, body}) => [requestId, body && typeof body === "object" && !Array.isArray(body) ? String(body.result) : ""]));
+  const target = new Map(reviews.map((r) => {
+    const body = r.payload;
+    const info = body && typeof body === "object" && !Array.isArray(body) ? body : {};
+    return [key(r), { target: typeof info.reviewTarget === "string" ? info.reviewTarget : "",
+      feedback: outcomes.get("reply:" + r.id), due: typeof info.feedbackDue === "string" ? info.feedbackDue : "" }];
+  }));
   return {
     scheduleRunId: data.scheduleRunId,
     sourceLabel: data.sourceLabel,
@@ -146,7 +176,17 @@ export async function getProductGuidePrototypeData() {
     projectCards: data.projectCards.map(({ id, projectId, name, month, plannedMonth, forecastMonth, milestone, riskLevel }) => ({
       id, projectId, name, month, plannedMonth, forecastMonth, milestone, riskLevel,
     })),
-    scheduleTasks: data.scheduleTasks.map(guideTask),
+    scheduleTasks: data.scheduleTasks.map((row) => {
+      const fact = byTask.get(key(row));
+      return {
+        ...guideTask(row),
+        assignedTo: fact?.ownerId ? person.get(fact.ownerId) ?? fact.ownerId : undefined,
+        assignedId: fact?.ownerId && person.has(fact.ownerId) ? fact.ownerId : undefined,
+        review: row.taskStatus.includes("送审") ? target.get(key(row)) : undefined,
+        followUp: row.taskStatus.includes("送审") ? target.get(key(row))?.target
+          : row.taskStatus.includes("阻塞") ? fact?.blockReason : row.taskStatus.includes("暂停") ? fact?.progressNote : undefined,
+      };
+    }),
   };
 }
 
@@ -631,6 +671,7 @@ async function withProjectMasterRows(scheduleData: ScheduleWorkbenchData): Promi
       ipName: true,
       productType: true,
       productLine: true,
+      styleCount: true,
       projectTeamId: true,
       projectOwnerId: true,
       artOwnerId: true,
@@ -661,6 +702,9 @@ async function withProjectMasterRows(scheduleData: ScheduleWorkbenchData): Promi
       ipName: project.ipName ?? undefined,
       productType: project.productType ?? undefined,
       productLine: project.productLine ?? undefined,
+      plannedStyles: project.styleCount ?? undefined,
+      productAccount: project.projectOwnerId && userById.has(project.projectOwnerId) ? project.projectOwnerId : undefined,
+      artAccount: project.artOwnerId && userById.has(project.artOwnerId) ? project.artOwnerId : undefined,
       projectTeamName: project.projectTeamId ? teamById.get(project.projectTeamId) ?? project.projectTeamId : undefined,
       projectOwnerName: project.projectOwnerId ? userById.get(project.projectOwnerId) ?? project.projectOwnerId : undefined,
       artOwnerName: project.artOwnerId ? userById.get(project.artOwnerId) ?? project.artOwnerId : undefined,
